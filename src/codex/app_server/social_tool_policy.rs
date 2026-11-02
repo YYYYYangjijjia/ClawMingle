@@ -141,6 +141,11 @@ pub fn definitions(enabled: &[String], catalog: &super::ToolCatalog) -> Vec<Valu
     })]
 }
 
+/// Suppress dynamic wrappers when their native counterparts have been registered.
+pub(crate) fn remove_native_wrappers(tools: &mut Vec<String>, native_browser: bool) {
+    tools.retain(|name| name != "workspace_exec" && (!native_browser || name != "public_browser"));
+}
+
 #[derive(Default)]
 struct State {
     next_activation: u64,

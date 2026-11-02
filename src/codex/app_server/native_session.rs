@@ -94,9 +94,7 @@ impl NativeSession {
             None
         };
         // Do not publish competing wrappers for the native task tools.
-        input.tools.retain(|name| {
-            name != "workspace_exec" && (browser.is_none() || name != "public_browser")
-        });
+        super::social_tool_policy::remove_native_wrappers(&mut input.tools, browser.is_some());
         Ok(Some(Self {
             environment: Some(environment),
             worker: supervisor

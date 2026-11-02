@@ -44,6 +44,9 @@ use super::{
     store::{Store, acquire_lock, private_directory},
 };
 
+mod prompt_append;
+#[cfg(test)]
+mod prompt_baseline;
 mod worker;
 use worker::group_worker;
 
