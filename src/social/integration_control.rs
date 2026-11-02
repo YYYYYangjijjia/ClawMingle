@@ -54,6 +54,22 @@ pub(super) fn apply(config: &mut SocialConfig, state: &GroupState) -> Result<()>
 
 pub(super) fn key(config: &SocialConfig, state: &GroupState) -> Result<String> {
     let mut key = json!({"tools":config.enabled_tools,"native_environment_version":1,"skills":config.enabled_skills,"integrations":grant(state),"interactions_enabled":config.interactions.enabled,"stickers_enabled":config.stickers.enabled});
+    if config.input_policy.conditional {
+        // Only scope/config/schema changes rotate threads, never message relevance.
+        // Include every selected declaration so description changes are refreshed too.
+        use sha1::{Digest, Sha1};
+        key["conditional_input_version"] = json!(1);
+        key["conditional_catalog"] = json!(format!(
+            "{:x}",
+            Sha1::digest(serde_json::to_vec(
+                &crate::codex::app_server::social_tool_policy::definitions(
+                    &config.enabled_tools,
+                    super::tool_catalog::catalog_for(config)
+                )
+            )?)
+        ));
+        key["documents_bound"] = json!(config.documents_bound);
+    }
     if config.interactions.enabled
         && config
             .enabled_tools

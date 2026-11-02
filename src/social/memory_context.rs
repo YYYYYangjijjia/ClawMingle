@@ -566,8 +566,10 @@ pub(super) fn append(
         }
         Err(_) => prompt.push_str(UNAVAILABLE),
     }
-    prompt.push('\n');
-    prompt.push_str(super::memory_agent::POLICY);
+    if !config.input_policy.conditional {
+        prompt.push('\n');
+        prompt.push_str(super::memory_agent::POLICY);
+    }
 }
 
 pub(super) const UNAVAILABLE: &str = "\nThe current scoped memory snapshot is unavailable. Do not rely on an older request snapshot as current; use memory_manage or message history if needed, and do not invent remembered facts.\n";

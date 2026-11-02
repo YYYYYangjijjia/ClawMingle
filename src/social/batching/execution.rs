@@ -131,19 +131,43 @@ impl Batch {
         personality.enabled_skills.clear();
         personality.enabled_tools.clear();
         personality.integrations = Default::default();
-        let policy = format!(
-            "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
-            POLICY,
-            crate::social::capabilities::instructions(&personality)?,
-            config
-                .behavior
-                .response_prompt(config.mode, &config.reply_format)?,
-            crate::social::message_context::POLICY,
-            crate::social::quotes::POLICY,
-            crate::social::voice::ASR_POLICY,
-            crate::social::mentions::POLICY,
-            memory
-        );
+        let policy = if config.input_policy.conditional {
+            let features = crate::social::prompt_features::detect(&view, first, config)?;
+            let mut rules = String::new();
+            for (present, rule) in [
+                (features.quotes, crate::social::quotes::POLICY),
+                (features.voice, crate::social::voice::ASR_POLICY),
+                (features.native_faces, crate::social::native_faces::POLICY),
+                (features.mentions, crate::social::mentions::POLICY),
+            ] {
+                if present {
+                    rules.push_str(rule);
+                    rules.push('\n');
+                }
+            }
+            // This path has no tools. Keep its defer contract and never inject
+            // document, sticker or long-task operation rules here.
+            format!(
+                "{POLICY}\n{}\n{}\n{}\n{rules}\n{memory}",
+                crate::social::capabilities::instructions(&personality)?,
+                crate::social::prompt_policy::response_preferences(config)?,
+                crate::social::message_context::POLICY
+            )
+        } else {
+            format!(
+                "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
+                POLICY,
+                crate::social::capabilities::instructions(&personality)?,
+                config
+                    .behavior
+                    .response_prompt(config.mode, &config.reply_format)?,
+                crate::social::message_context::POLICY,
+                crate::social::quotes::POLICY,
+                crate::social::voice::ASR_POLICY,
+                crate::social::mentions::POLICY,
+                memory
+            )
+        };
         let mut input = json!({"requests":requests,"current_request":{"messages":current},
             "group_context":background,"already_delivered_bot_messages":replies});
         let cap = config

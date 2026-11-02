@@ -132,6 +132,14 @@ pub fn definitions(enabled: &[String], catalog: &super::ToolCatalog) -> Vec<Valu
             "public_browser" | "plugin_tools" | "plugin_call" => super::scoped_integrations::definitions().into_iter().find(|tool|tool["name"] == *name).expect("integration tool defined"),
             _ => unreachable!("tool inventory is fixed"),
         })
+        .map(|mut definition| {
+            if let Some(description) = catalog.builtin_description(
+                definition["name"].as_str().expect("fixed_tool_name"),
+            ) {
+                definition["description"] = json!(description);
+            }
+            definition
+        })
         .collect::<Vec<_>>();
     vec![json!({
         "type": "namespace",

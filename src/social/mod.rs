@@ -35,6 +35,8 @@ mod native_faces;
 mod native_runtime;
 mod persona;
 mod persona_control;
+mod prompt_features;
+mod prompt_policy;
 pub use persona_control::schema as identity_tool_schema;
 mod group_profile;
 pub use group_profile::{check_saved as check_group_profiles, schema as group_profile_tool_schema};

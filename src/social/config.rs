@@ -25,6 +25,7 @@ pub struct SocialConfig {
     pub traffic: super::traffic::TrafficSettings,
     pub model_admission: crate::codex::app_server::admission::ModelAdmissionConfig,
     pub input_budget: super::input_budget::InputBudget,
+    pub input_policy: InputPolicy,
     pub batching: super::batching::Settings,
     pub context_messages: usize,
     pub context_windows: super::behavior::ContextWindows,
@@ -68,6 +69,16 @@ pub struct SocialConfig {
     pub integrations: crate::codex::app_server::scoped_integrations::IntegrationConfig,
     pub stickers: super::stickers::StickerSettings,
     pub documents: super::documents::DocumentConfig,
+    /// Host-resolved readiness for this conversation; never accepted from TOML.
+    #[serde(skip)]
+    pub documents_bound: bool,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct InputPolicy {
+    /// Opt-in until the same offline fixtures and a separate live evaluation pass.
+    pub conditional: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -89,6 +100,7 @@ impl Default for SocialConfig {
             traffic: Default::default(),
             model_admission: Default::default(),
             input_budget: Default::default(),
+            input_policy: Default::default(),
             batching: Default::default(),
             context_messages: 20,
             context_windows: super::behavior::ContextWindows::default(),
@@ -98,6 +110,7 @@ impl Default for SocialConfig {
             integrations: Default::default(),
             stickers: super::stickers::StickerSettings::default(),
             documents: super::documents::DocumentConfig::default(),
+            documents_bound: false,
             max_messages: 500,
             max_active_requests: 16,
             retention_hours: 24,

@@ -515,7 +515,8 @@ pub(super) async fn group_worker(
                     && codex.social_admission_available() {
                         let now=chrono::Utc::now().timestamp_millis();
                         let id=batching.select(&state,id,|id|dispatch.ready(&state,id) && pacing.ready(&state,id,&config,target.private(),origin.elapsed().as_millis() as i64,now),&config,codex.social_admission_epoch(),now);
-                        let effective=effective_config_for_scope(&config,&state,Some(id),target.private())?;
+                        let mut effective=effective_config_for_scope(&config,&state,Some(id),target.private())?;
+                        crate::social::prompt_features::apply_scope(&mut effective,target.private(),target.id());
                         match batching.plan(&state,id,|id|dispatch.ready(&state,id) && pacing.ready(&state,id,&config,target.private(),origin.elapsed().as_millis() as i64,now),&effective,codex.social_admission_epoch(),now) {
                             crate::social::batching::Plan::Review(snapshot)=> {
                                 if jev.is_none() {jev=JevClient::new(&effective).ok().map(Arc::new);}
@@ -555,7 +556,8 @@ pub(super) async fn group_worker(
                         pacing.started(origin.elapsed().as_millis() as i64);
                         generation_mentions=crate::social::mentions::members(&state);
                         crate::social::task_feedback::started(state.requests.get_mut(&id).expect("request retained"),chrono::Utc::now().timestamp_millis());
-                        let effective=effective_config_for_scope(&config,&state,Some(id),target.private())?;
+                        let mut effective=effective_config_for_scope(&config,&state,Some(id),target.private())?;
+                        crate::social::prompt_features::apply_scope(&mut effective,target.private(),target.id());
                         let toolset_key=crate::social::integration_control::key(&effective,&state)?;
                         select_thread(&mut state,id,toolset_key);
                         verify_context_checkpoint(&codex,&mut state,id).await;
@@ -583,7 +585,7 @@ pub(super) async fn group_worker(
                             }).await;
                             match memory {
                                 Ok(suffix)=>prompt.push_str(&suffix),
-                                Err(_)=>{prompt.push_str(crate::social::memory_context::UNAVAILABLE);prompt.push_str(crate::social::memory_agent::POLICY);}
+                                Err(_)=>{prompt.push_str(crate::social::memory_context::UNAVAILABLE);if !effective.input_policy.conditional {prompt.push_str(crate::social::memory_agent::POLICY);}}
                             }
                         }
                         super::prompt_append::sticker_policy(&mut prompt,&effective);
@@ -595,7 +597,7 @@ pub(super) async fn group_worker(
                         let tools=super::prompt_append::tool_names(&effective,target.private());
                         let skill_packages=crate::social::skill_package::selected(&effective)?;
                         let qq_info=Some(crate::social::qq_info::query(qq.clone(),target.private(),target.id().to_owned(),&state));
-                        let documents=(!target.private()).then(||crate::social::documents::query(&effective,target.id(),id));
+                        let documents=(!target.private() && (!effective.input_policy.conditional || tools.iter().any(|name|name=="group_documents"))).then(||crate::social::documents::query(&effective,target.id(),id));
                         let images=crate::social::image_inputs::collect(&state,id,&effective)?;
                         let (bridge,steer_rx)=crate::social::steer::Steering::new(&effective,&images)?;steering=Some(bridge.with_context(state.next_seq.saturating_sub(1)));
                         let workspace=Some(target.workspace(&config)?);
@@ -668,7 +670,7 @@ pub(super) async fn group_worker(
                                     else if name=="memory_manage" {crate::social::memory_agent::tool(&history,&task_permissions,&task_target,task_private,id,args)}
                                     else{crate::social::message_context::tool(&history,name,args)}
                                 }) as crate::codex::app_server::MessageQuery);
-                                let result=codex.execute_social_with_input(request,schema,crate::codex::app_server::SocialTurnInput{tool_catalog:crate::social::tool_catalog::catalog().clone(),admission:Some(model_permit),model_observer:None,images:visual_data,tools,workspace:workspace.clone(),messages,qq_info,documents,skill_packages,integrations,stickers:sticker_query,steer:Some(steer_rx),allow_long_wait:generation_config.interactions.enabled && generation_config.interactions.long_timeout_seconds==0,interaction,identity,group_profile,tool_calls:generation_config.interactions.enabled.then_some(generation_config.interactions.tool_calls),workspace_timeout_seconds:generation_config.interactions.enabled.then_some(generation_config.interactions.workspace_timeout_seconds)},Some(main_rx),Some(turn_updates)).await?;
+                                let result=codex.execute_social_with_input(request,schema,crate::codex::app_server::SocialTurnInput{tool_catalog:crate::social::tool_catalog::catalog_for(&generation_config).clone(),admission:Some(model_permit),model_observer:None,images:visual_data,tools,workspace:workspace.clone(),messages,qq_info,documents,skill_packages,integrations,stickers:sticker_query,steer:Some(steer_rx),allow_long_wait:generation_config.interactions.enabled && generation_config.interactions.long_timeout_seconds==0,interaction,identity,group_profile,tool_calls:generation_config.interactions.enabled.then_some(generation_config.interactions.tool_calls),workspace_timeout_seconds:generation_config.interactions.enabled.then_some(generation_config.interactions.workspace_timeout_seconds)},Some(main_rx),Some(turn_updates)).await?;
                                 ensure!(result.generated_images.is_empty(),"shared_image_generation_disallowed");
                                 let mut generated_images=Vec::new();
                                 let reply_config=crate::social::interaction::reply_config(&generation_config,*budget_rx.borrow());

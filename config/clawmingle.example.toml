@@ -61,6 +61,10 @@ task_text_tokens = 30000
 auto_compact_tokens = 60000
 tool_output_tokens = 4000
 
+# 可选的规则精简与按需注入；默认关闭，先做离线对照及单独的真实评估。
+[input_policy]
+conditional = false
+
 [jev]
 model = "jev-1.14.0"
 credentials_file = "~/.config/clawmingle/jev.env"

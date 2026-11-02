@@ -8,6 +8,41 @@ fn members() -> Vec<Member> {
 }
 
 #[test]
+fn conditional_batch_keeps_defer_contract_and_rules_for_every_member() {
+    let (_dir, mut config, history, mut state) = crate::social::batching::tests::fixture();
+    config.input_policy.conditional = true;
+    let plain = Batch::prepare(&state, members(), &config, &history, false)
+        .unwrap()
+        .unwrap();
+    assert!(plain.prompt.contains(POLICY));
+    assert!(!plain.prompt.contains(crate::social::voice::ASR_POLICY));
+    assert!(
+        !plain
+            .prompt
+            .contains(crate::social::prompt_policy::INTERACTION_BRIEF)
+    );
+    state.messages[1]
+        .message
+        .voices
+        .push(crate::model::social::VoiceInput {
+            transcript: Some("请把它写进文档".into()),
+            ..Default::default()
+        });
+    let voice = Batch::prepare(&state, members(), &config, &history, false)
+        .unwrap()
+        .unwrap();
+    assert!(voice.prompt.contains(crate::social::voice::ASR_POLICY));
+    assert!(voice.prompt.contains(POLICY));
+    assert!(
+        !voice
+            .prompt
+            .contains("group_documents operation instructions")
+    );
+    assert_eq!(state.requests[&1].source_seqs, vec![1]);
+    assert_eq!(state.requests[&2].source_seqs, vec![2]);
+}
+
+#[test]
 fn shared_sources_are_unique_and_silent_images_and_voice_remain_context() {
     let (_dir, config, history, mut state) = crate::social::batching::tests::fixture();
     let seq = state

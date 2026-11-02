@@ -13,12 +13,14 @@ const HOST_NAMES: [&str; 5] = [
     "sticker_lookup",
     "sticker_manage",
 ];
+const BUILTIN_DESCRIPTION_NAMES: [&str; 2] = ["memory_manage", "task_update"];
 
 /// A frozen set of application schemas and the synchronous sticker action policy.
 /// An empty catalog supports turns without host tools. It cannot declare them.
 #[derive(Clone, Default)]
 pub struct ToolCatalog {
     schemas: Arc<BTreeMap<String, Value>>,
+    builtin_descriptions: Arc<BTreeMap<String, String>>,
     sticker_action_policy: Option<StickerActionPolicy>,
 }
 
@@ -47,8 +49,30 @@ impl ToolCatalog {
         }
         Ok(Self {
             schemas: Arc::new(registered),
+            builtin_descriptions: Arc::default(),
             sticker_action_policy: Some(sticker_action_policy),
         })
+    }
+
+    /// Application instructions for two existing builtins. Only description text
+    /// can change; names, argument schemas, selection and authorization stay fixed.
+    pub fn with_builtin_descriptions(mut self, descriptions: &[(&str, &str)]) -> Result<Self> {
+        let mut registered = BTreeMap::new();
+        for &(name, description) in descriptions {
+            ensure!(
+                BUILTIN_DESCRIPTION_NAMES.contains(&name)
+                    && !description.trim().is_empty()
+                    && !registered.contains_key(name),
+                "invalid_builtin_tool_description"
+            );
+            registered.insert(name.to_owned(), description.to_owned());
+        }
+        self.builtin_descriptions = Arc::new(registered);
+        Ok(self)
+    }
+
+    pub(crate) fn builtin_description(&self, name: &str) -> Option<&str> {
+        self.builtin_descriptions.get(name).map(String::as_str)
     }
 
     pub(crate) fn validate_for(&self, enabled: &[String]) -> Result<()> {
@@ -129,6 +153,64 @@ mod tests {
             let mut schemas = originals.clone();
             schemas[0][field] = value;
             assert!(ToolCatalog::new(schemas, |_, _| true).is_err());
+        }
+    }
+
+    #[test]
+    fn builtin_descriptions_reject_other_names_empty_text_and_duplicates() {
+        for descriptions in [
+            vec![("workspace_exec", "changed")],
+            vec![("group_documents", "changed")],
+            vec![("unregistered_tool", "changed")],
+            vec![("memory_manage", "  ")],
+            vec![("task_update", "first"), ("task_update", "second")],
+        ] {
+            assert!(
+                ToolCatalog::default()
+                    .with_builtin_descriptions(&descriptions)
+                    .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn builtin_descriptions_change_only_selected_text_and_never_grant_tools() {
+        let names = vec!["memory_manage".into(), "task_update".into()];
+        let original = social_tool_policy::definitions(&names, &ToolCatalog::default());
+        let catalog = ToolCatalog::default()
+            .with_builtin_descriptions(&[
+                ("memory_manage", "Scoped memory instructions"),
+                ("task_update", "Task feedback instructions"),
+            ])
+            .unwrap();
+        let mut changed = social_tool_policy::definitions(&names, &catalog);
+        for (tool, original) in changed[0]["tools"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .zip(original[0]["tools"].as_array().unwrap())
+        {
+            assert_ne!(tool["description"], original["description"]);
+            tool["description"] = original["description"].clone();
+            assert_eq!(&*tool, original);
+        }
+        assert!(social_tool_policy::definitions(&[], &catalog).is_empty());
+        assert!(catalog.validate_for(&["group_documents".into()]).is_err());
+        let registry = social_tool_policy::Registry::new();
+        let guard = registry.activate("task", &["time_now".into()]).unwrap();
+        guard.bind_turn("turn").unwrap();
+        for name in names {
+            assert!(
+                registry
+                    .authorize(
+                        "task",
+                        "turn",
+                        Some(social_tool_policy::NAMESPACE),
+                        &name,
+                        "call"
+                    )
+                    .is_none()
+            );
         }
     }
 }

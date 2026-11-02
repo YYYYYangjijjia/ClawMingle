@@ -109,8 +109,9 @@ impl Steering {
             self.stopped = true;
         }
         if !self.stopped && request.revision != revision && self.pending.is_none() {
-            let effective =
+            let mut effective =
                 super::control::effective_config_for_scope(config, state, Some(id), private)?;
+            super::prompt_features::apply_scope(&mut effective, private, history.conversation_id());
             let through = self
                 .amendments
                 .decision_fence(state.next_seq.saturating_sub(1));
@@ -247,7 +248,14 @@ fn amendment_prompt(
     super::context_input::compact_projection(&mut value);
     let text = serde_json::to_string(&value)?;
     ensure!(text.len() <= 128 * 1024, "steer_amendment_too_large");
-    Ok(text)
+    if config.input_policy.conditional {
+        Ok(format!(
+            "{}\n{text}",
+            super::prompt_policy::amendment_rules(state, id, config)?
+        ))
+    } else {
+        Ok(text)
+    }
 }
 
 #[cfg(test)]
@@ -258,6 +266,15 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn burst_sends_only_amendments_and_advances_context_only_after_ack() {
+        burst_case(false).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn conditional_steer_adds_new_voice_and_quote_rules_without_restarting() {
+        burst_case(true).await;
+    }
+
+    async fn burst_case(conditional: bool) {
         use crate::model::social::{Action, ChatMessage, Decision};
         fn add(state: &mut GroupState, text: &str, action: Action) {
             let seq = state
@@ -287,10 +304,11 @@ mod tests {
                 .unwrap();
         }
         let dir = tempfile::tempdir().unwrap();
-        let config = SocialConfig {
+        let mut config = SocialConfig {
             data_dir: dir.path().into(),
             ..Default::default()
         };
+        config.input_policy.conditional = conditional;
         let mut state = GroupState::default();
         add(
             &mut state,
@@ -298,7 +316,9 @@ mod tests {
             Action::NewRequest,
         );
         state.begin_generation(1).unwrap();
-        let effective = super::super::control::effective_config(&config, &state, Some(1)).unwrap();
+        let mut effective =
+            super::super::control::effective_config(&config, &state, Some(1)).unwrap();
+        super::super::prompt_features::apply_scope(&mut effective, false, "test-scope");
         let (bridge, mut rx) = Steering::new(&effective, &[]).unwrap();
         let mut bridge = bridge.with_context(1);
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -321,6 +341,18 @@ mod tests {
         tokio::time::advance(std::time::Duration::from_millis(600)).await;
         add(&mut state, "silent context", Action::Silent);
         add(&mut state, "second addition", Action::Append);
+        if conditional {
+            let message = &mut state.messages.last_mut().unwrap().message;
+            message.voices.push(crate::model::social::VoiceInput {
+                status: crate::model::social::VoiceStatus::Available,
+                transcript: Some("请解释引用的内容".into()),
+                ..Default::default()
+            });
+            message.quotes.push(crate::model::social::Quote {
+                text: "a quoted detail".into(),
+                ..Default::default()
+            });
+        }
         bridge
             .update(
                 &mut state,
@@ -350,6 +382,11 @@ mod tests {
                 && update.text.contains("silent context")
         );
         assert!(!update.text.contains("original request "));
+        if conditional {
+            assert!(update.text.contains(super::super::voice::ASR_POLICY));
+            assert!(update.text.contains(super::super::quotes::POLICY));
+            assert!(cancel_rx.try_recv().is_err());
+        }
         assert_eq!(bridge.context_seq, 1);
         assert_eq!(generation, (1, 1));
         update.acknowledged.send(true).unwrap();

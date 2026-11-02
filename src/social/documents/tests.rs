@@ -2,6 +2,27 @@ use super::*;
 use std::sync::Mutex;
 type Calls = Arc<Mutex<Vec<(String, Value)>>>;
 
+#[tokio::test]
+async fn conditional_status_discovers_instructions_without_granting_unbound_access() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut config = crate::social::SocialConfig {
+        data_dir: directory.path().into(),
+        ..Default::default()
+    };
+    let legacy = query(&config, "synthetic-group", 1)(json!({"action":"status"}).to_string()).await;
+    assert!(legacy.get("operation_instructions").is_none());
+    config.input_policy.conditional = true;
+    let query = query(&config, "synthetic-group", 1);
+    let status = query(json!({"action":"status"}).to_string()).await;
+    assert_eq!(status["configured"], false);
+    assert_eq!(status["operation_instructions"], schema()["description"]);
+    assert_eq!(
+        query(json!({"action":"list"}).to_string()).await["ok"],
+        false
+    );
+    assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 0);
+}
+
 #[test]
 fn remote_routes_preserve_legacy_names_and_reject_unregistered_targets() {
     for name in [

@@ -384,6 +384,7 @@ async fn remote_call(credential: &Path, tool: &str, arguments: Value) -> Result<
 
 pub fn query(config: &super::SocialConfig, group: &str, request_id: u64) -> QqQuery {
     let settings = config.documents.clone();
+    let conditional = config.input_policy.conditional;
     let registrar = settings.qq_native.registrar(group);
     let folder = settings.bindings.get(group).cloned();
     let root = config.data_dir.join("group-documents").join(hash(group));
@@ -403,7 +404,7 @@ pub fn query(config: &super::SocialConfig, group: &str, request_id: u64) -> QqQu
                 let request: Request = serde_json::from_str(&raw).map_err(|_|anyhow::anyhow!("documents_input_invalid"))?;
                 request.validate()?;
                 let configured = settings.enabled && settings.credential_file.is_some() && folder.is_some();
-                if request.action == "status" { let mut status=native::capabilities(); status["ok"]=json!(true);status["configured"]=json!(configured);status["operation_prefix"]=json!(format!("R{request_id}-"));status["provider"]=json!("Tencent Docs");status["qq_group_online_list_integration"]=json!(configured && registrar.is_some());status["qq_registration_verified_types"]=json!(qq_native::VERIFIED_TYPES);status["permissions"]=json!("document content CRUD within bound group folder; provider limitations listed above"); return Ok(status); }
+                if request.action == "status" { let mut status=native::capabilities(); status["ok"]=json!(true);status["configured"]=json!(configured);status["operation_prefix"]=json!(format!("R{request_id}-"));status["provider"]=json!("Tencent Docs");status["qq_group_online_list_integration"]=json!(configured && registrar.is_some());status["qq_registration_verified_types"]=json!(qq_native::VERIFIED_TYPES);status["permissions"]=json!("document content CRUD within bound group folder; provider limitations listed above"); if conditional { status["operation_instructions"] = schema()["description"].clone(); } return Ok(status); }
                 if request.action == "tools" {return Ok(json!({"ok":true,"data":native::discover(&request.document_type,request.start)}));}
                 if request.action == "tool" {return Ok(json!({"ok":true,"data":native::schema(&request.tool)?}));}
                 ensure!(configured, "documents_not_configured");
