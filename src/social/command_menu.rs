@@ -326,10 +326,11 @@ pub(super) fn tools(
     selected: &[String],
     markdown: bool,
     administrator: bool,
+    persona_enabled: bool,
     page: usize,
 ) -> MenuReply {
     let mut reply = MenuReply::new(title("工具管理", markdown));
-    let choices = [
+    let mut choices = vec![
         ("workspace_exec", "代码与文件"),
         ("time_now", "当前时间"),
         ("weather_current", "天气查询"),
@@ -346,6 +347,9 @@ pub(super) fn tools(
         ("identity_manage", "本会话称呼"),
         ("group_profile_manage", "本群档案"),
     ];
+    if persona_enabled {
+        choices.push(("persona_manage", "本会话性格"));
+    }
     let pages = choices.len().div_ceil(TOOL_PAGE_SIZE);
     for (index, (name, label)) in choices.into_iter().enumerate() {
         let enabled = selected.iter().any(|tool| tool == name);
@@ -695,7 +699,7 @@ mod tests {
     }
     #[test]
     fn tool_choices_show_only_authorized_toggles_and_fit_one_keyboard() {
-        let reply = tools(&["time_now".into()], true, true, 1);
+        let reply = tools(&["time_now".into()], true, true, false, 1);
         assert!(reply.buttons.len() <= 10);
         assert!(
             reply
@@ -710,12 +714,43 @@ mod tests {
                 .any(|b| b.command == "/tool on workspace_exec")
         );
         assert!(
-            tools(&[], true, false, 1)
+            tools(&[], true, false, false, 1)
                 .buttons
                 .iter()
                 .all(|b| !b.command.starts_with("/tool "))
         );
         crate::qq::message_content::command_keyboard(&reply.buttons).unwrap();
+    }
+
+    #[test]
+    fn persona_tool_is_shown_only_when_layered_persona_is_enabled() {
+        let disabled = tools(&[], false, true, false, 3);
+        assert!(!disabled.text.contains("persona_manage"));
+        assert!(
+            disabled
+                .buttons
+                .iter()
+                .all(|button| !button.command.contains("persona_manage"))
+        );
+        let available = tools(&[], false, true, true, 3);
+        assert!(
+            available.text.contains("本会话性格：未启用")
+                && available.text.contains("/tool on persona_manage")
+        );
+        assert!(
+            available
+                .buttons
+                .iter()
+                .any(|button| button.command == "/tool on persona_manage")
+        );
+        let selected = tools(&["persona_manage".into()], false, true, true, 3);
+        assert!(selected.text.contains("本会话性格：已启用"));
+        assert!(
+            selected
+                .buttons
+                .iter()
+                .any(|button| button.command == "/tool off persona_manage")
+        );
     }
 
     #[test]
@@ -730,7 +765,7 @@ mod tests {
             .collect::<std::collections::BTreeSet<_>>();
         let mut offered = std::collections::BTreeSet::new();
         for page in 1..=expected.len().div_ceil(TOOL_PAGE_SIZE) {
-            let reply = tools(&selected, false, true, page);
+            let reply = tools(&selected, false, true, true, page);
             for name in &expected {
                 let enabled = selected.iter().any(|tool| tool.as_str() == *name);
                 let command = format!("/tool {} {name}", if enabled { "off" } else { "on" });
@@ -753,8 +788,8 @@ mod tests {
                 .collect::<std::collections::BTreeSet<_>>(),
             expected
         );
-        let first = tools(&selected, true, true, 1);
-        let second = tools(&selected, true, true, 2);
+        let first = tools(&selected, true, true, true, 1);
+        let second = tools(&selected, true, true, true, 2);
         assert!(
             first
                 .buttons
@@ -768,11 +803,11 @@ mod tests {
                 .any(|button| button.command == "/tools 1")
         );
         assert!(
-            tools(&selected, false, false, 1)
+            tools(&selected, false, false, true, 1)
                 .text
                 .contains("memory_manage")
         );
-        let invalid = tools(&selected, false, true, usize::MAX);
+        let invalid = tools(&selected, false, true, true, usize::MAX);
         assert!(invalid.text.contains("页码不存在"));
         assert!(
             invalid

@@ -435,7 +435,6 @@ pub(super) fn command(
     text: &str,
     config: &SocialConfig,
     private: bool,
-    target: &str,
     now: i64,
 ) -> Result<bool> {
     let parts = text.split_whitespace().collect::<Vec<_>>();
@@ -477,7 +476,7 @@ pub(super) fn command(
     } else if !config.persona_styles.may_switch(
         &state.record(seq)?.message.author_id,
         private,
-        target,
+        &store.group_id,
     ) {
         "你未登记为本会话的性格切换成员。".to_owned()
     } else {
@@ -722,7 +721,6 @@ mod tests {
                 "/性格 轻快 今天",
                 &config,
                 false,
-                "group-a",
                 1000
             )
             .unwrap()
@@ -743,7 +741,6 @@ mod tests {
                 "/性格 轻快 今天",
                 &config,
                 false,
-                "group-a",
                 2000
             )
             .unwrap()
@@ -757,7 +754,6 @@ mod tests {
             "/persona reset",
             &config,
             false,
-            "group-a",
             3000,
         )
         .unwrap();
@@ -775,7 +771,6 @@ mod tests {
             "/persona bright",
             &config,
             false,
-            "group-a",
             4000,
         )
         .unwrap();
@@ -789,7 +784,6 @@ mod tests {
                 "/persona bright",
                 &config,
                 false,
-                "group-a",
                 5000
             )
             .is_err()
@@ -825,7 +819,6 @@ mod tests {
                 "/persona bright",
                 &config,
                 false,
-                "group-a",
                 1000
             )
             .is_err()
@@ -862,7 +855,6 @@ mod tests {
             "/persona bright",
             &config,
             false,
-            "group-a",
             500,
         )
         .unwrap();
@@ -882,7 +874,6 @@ mod tests {
             "/persona calm 1m",
             &config,
             false,
-            "group-a",
             2000,
         )
         .unwrap();
@@ -954,10 +945,7 @@ mod tests {
                 .any(|bubble| bubble.text.contains("/persona reset"))
         );
         let seq = ingest(&mut state, "member-a", "/persona");
-        command(
-            &mut state, &store, seq, "/persona", &config, false, "group-a", 1001,
-        )
-        .unwrap();
+        command(&mut state, &store, seq, "/persona", &config, false, 1001).unwrap();
         assert_eq!(
             state
                 .persona
@@ -977,7 +965,6 @@ mod tests {
             "/persona reset",
             &config,
             false,
-            "group-a",
             1002,
         )
         .unwrap();
@@ -1068,7 +1055,6 @@ mod tests {
             "/persona reset",
             &config,
             false,
-            "group-a",
             2001,
         )
         .unwrap();

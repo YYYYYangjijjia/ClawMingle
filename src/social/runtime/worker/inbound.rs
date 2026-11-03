@@ -29,7 +29,6 @@ pub(super) async fn route_received_command(
         &command_text,
         config,
         target.private(),
-        target.id(),
         chrono::Utc::now().timestamp_millis(),
     )? || crate::social::interaction::command(
         state,

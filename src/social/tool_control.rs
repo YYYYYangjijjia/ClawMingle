@@ -31,6 +31,7 @@ pub fn handle(
             &selected,
             config.reply_format == "markdown",
             administrator,
+            config.persona_styles.enabled,
             page,
         );
         state.begin_decision(seq)?;
@@ -42,6 +43,9 @@ pub fn handle(
             if !config.is_scope_admin(&state.record(seq)?.message.author_id, private, target) =>
         {
             "只有已配置的群命令管理员可以调整工具，私聊也需要对应身份授权。".into()
+        }
+        ["/tool", "on", "persona_manage"] if !config.persona_styles.enabled => {
+            "分层性格尚未启用，当前不能启用性格切换工具。".into()
         }
         ["/tool", _, name]
             if crate::codex::app_server::scoped_integrations::TOOL_NAMES.contains(name) =>
@@ -146,6 +150,44 @@ mod tests {
         ] {
             assert!(menu(invalid, "admin", false, true).text.contains("格式"));
         }
+    }
+
+    #[test]
+    fn disabled_persona_cannot_be_enabled_by_tool_toggle() {
+        let config = SocialConfig {
+            command_admins: vec!["admin".into()],
+            ..Default::default()
+        };
+        let mut state = GroupState::default();
+        let seq = state
+            .ingest(
+                crate::model::social::ChatMessage {
+                    id: "persona-tool-toggle".into(),
+                    author_id: "admin".into(),
+                    text: "/tool on persona_manage".into(),
+                    ..Default::default()
+                },
+                100,
+            )
+            .unwrap()
+            .unwrap();
+        handle(
+            &mut state,
+            seq,
+            "/tool on persona_manage",
+            &config,
+            false,
+            "test-group",
+            100,
+        )
+        .unwrap();
+        assert!(state.tools_override.is_none());
+        assert!(state.requests.values().any(|request| {
+            request
+                .bubbles
+                .iter()
+                .any(|bubble| bubble.text.contains("分层性格尚未启用"))
+        }));
     }
 
     #[test]
