@@ -82,6 +82,10 @@ CLAWMINGLE_STAGE1_OUTPUT="$PWD/.local/stage1-comparison" \
 
 ## 部署日志的只读聚合
 
+单群条件输入的匿名补读事件及 3–7 天观察窗口，见[上线观察](input-observation.md)。
+更新后的同一统计脚本保留以下 token 定义，增加文档 action 和单独的合批统计；
+群 cohort 参数只在本机使用，报告不输出群标识。
+
 `scripts/runtime_baseline.py` 不调用模型、不发送消息、不改动配置。明确提供机器人的独立数据目录和带时区的起止时间，输出只能是本仓库被忽略的 `.local/` 下的新文件，不覆盖已有结果：
 
 ```bash
