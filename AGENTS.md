@@ -75,8 +75,9 @@ reverse. ClawMingle places `social` above the shared `codex`, `qq`, `config`,
 `model` and `util` modules, with `bin/clawmingle` as the composition entry above
 `social`; the upstream dependency chain above is retained.
 `codex/app_server/tool_catalog.rs` defines the immutable `ToolCatalog`
-registration contract. `social/tool_catalog.rs` supplies five fixed schemas and
-the synchronous sticker action policy through `SocialTurnInput`; declarations
+registration contract. `social/tool_catalog.rs` supplies the five existing schemas,
+the optional `persona_manage` schema (see [docs/persona-styles.md](docs/persona-styles.md)),
+and the synchronous sticker action policy through `SocialTurnInput`; declarations
 and prompt budgeting use that same catalog. Registration does not grant tool
 access: the fixed name allowlist and per-turn registry still authorize calls.
 Social resolves document operation routes before passing the endpoint and
