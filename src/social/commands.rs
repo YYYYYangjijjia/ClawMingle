@@ -41,6 +41,10 @@ pub const HELP_TEXT: &str = "## ClawMingle 命令菜单
 **/capabilities** 浏览器和文档插件授权
 **/memory** 记忆菜单 · **/task** 定时任务与主动推送
 
+**性格（需启用分层人格）**
+**/persona list** 性格目录 · **/persona** 当前性格（别名 **/性格**）
+**/persona 名称 [2h或今天]** 切换 · **/persona reset** 恢复默认
+
 **管理操作**
 **/mode 1、2、3、all** 切换群参与模式
 **/skill on|off NAME** 启停已安装技能
@@ -52,10 +56,11 @@ pub const HELP_TEXT: &str = "## ClawMingle 命令菜单
 
 点击下方按钮会填入命令，检查后发送即可。也可手动输入上述命令；**/help** 返回此菜单。";
 
-pub const COMMAND_CATALOG: [(&str, &str); 19] = [
+pub const COMMAND_CATALOG: [(&str, &str); 20] = [
     ("/help", "查看命令帮助"),
     ("/status", "查看当前状态"),
     ("/mode", "查看或切换参与模式"),
+    ("/persona", "查看或切换本会话性格（支持中文别名）"),
     ("/models", "查看可用模型"),
     ("/model", "查看或选择默认、下一次模型"),
     ("/ask", "本次使用指定模型提问"),
@@ -524,7 +529,7 @@ mod tests {
     #[test]
     fn help_is_bounded_and_catalog_commands_are_distinct() {
         assert!(HELP_TEXT.chars().count() <= 900);
-        assert_eq!(catalog().len(), 19);
+        assert_eq!(catalog().len(), 20);
         for (index, (name, description)) in catalog().iter().enumerate() {
             assert!(!description.is_empty());
             assert!(HELP_TEXT.contains(name));
@@ -539,6 +544,7 @@ mod tests {
             ) || matches!(
                 *name,
                 "/ask"
+                    | "/persona"
                     | "/skills"
                     | "/skill"
                     | "/skill-install"

@@ -54,7 +54,10 @@ pub fn handle_command(
 
     let menu = match &command {
         ChatCommand::Help => {
-            let mut menu = command_menu::help(config.reply_format == "markdown");
+            let mut menu = command_menu::help(
+                config.reply_format == "markdown",
+                config.persona_styles.enabled,
+            );
             if config.persona_styles.enabled {
                 menu.text.push_str("\n\n性格选择：/persona 查看当前；/persona list 查看可选；/persona 名称 [2h或今天] 切换；/persona reset 恢复默认。仅本会话登记成员可切换。参与模式仍用 /mode。\n");
             }

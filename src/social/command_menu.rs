@@ -79,7 +79,7 @@ fn code(text: &str, markdown: bool) -> String {
     }
 }
 
-pub(super) fn help(markdown: bool) -> MenuReply {
+pub(super) fn help(markdown: bool, persona_enabled: bool) -> MenuReply {
     let text = if markdown {
         HELP_TEXT.into()
     } else {
@@ -101,6 +101,9 @@ pub(super) fn help(markdown: bool) -> MenuReply {
         ("定时任务", "/task"),
     ] {
         reply.button(label, command);
+    }
+    if persona_enabled {
+        reply.button("性格切换", "/persona list");
     }
     reply
 }
@@ -488,6 +491,27 @@ mod tests {
             reply_format: "markdown".into(),
             command_admins: vec!["admin".into()],
             ..Default::default()
+        }
+    }
+
+    #[test]
+    fn help_exposes_persona_commands_and_enabled_navigation() {
+        for markdown in [false, true] {
+            let enabled = help(markdown, true);
+            assert!(enabled.text.contains("/persona list") && enabled.text.contains("/性格"));
+            assert!(
+                enabled
+                    .buttons
+                    .iter()
+                    .any(|button| button.command == "/persona list")
+            );
+            assert!(enabled.buttons.len() <= 10);
+            assert!(
+                !help(markdown, false)
+                    .buttons
+                    .iter()
+                    .any(|button| button.command.starts_with("/persona"))
+            );
         }
     }
     fn run(
