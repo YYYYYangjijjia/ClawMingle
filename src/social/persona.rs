@@ -12,13 +12,16 @@ pub fn load(config: &mut SocialConfig) -> Result<()> {
     if config.persona_files {
         config.identity = private_read_limit(&config.data_dir.join(IDENTITY_FILE), 8000)
             .context("identity_file_unavailable")?;
-        config.soul = private_read_limit(&config.data_dir.join(SOUL_FILE), 32000)
-            .context("soul_file_unavailable")?;
+        if !config.persona_styles.enabled {
+            config.soul = private_read_limit(&config.data_dir.join(SOUL_FILE), 32000)
+                .context("soul_file_unavailable")?;
+        }
     }
-    Ok(())
+    super::persona_styles::load(config)
 }
 
 pub fn validate(config: &SocialConfig) -> Result<()> {
+    config.persona_styles.validate()?;
     if config.persona_files {
         ensure!(
             !config.identity.trim().is_empty()
@@ -26,10 +29,12 @@ pub fn validate(config: &SocialConfig) -> Result<()> {
                 && !config.identity.contains('\0'),
             "identity_file_invalid"
         );
-        ensure!(
-            !config.soul.trim().is_empty() && !config.soul.contains('\0'),
-            "soul_file_invalid"
-        );
+        if !config.persona_styles.enabled {
+            ensure!(
+                !config.soul.trim().is_empty() && !config.soul.contains('\0'),
+                "soul_file_invalid"
+            );
+        }
     }
     Ok(())
 }

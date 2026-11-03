@@ -51,6 +51,10 @@ pub struct SocialConfig {
     pub soul: String,
     /// Explicit opt-in: both shared persona files are required when enabled.
     pub persona_files: bool,
+    /// Opt-in layered personality; does not migrate any existing files.
+    pub persona_styles: super::persona_styles::Settings,
+    #[serde(skip)]
+    pub persona_library: super::persona_styles::Library,
     /// Resolved from IDENTITY.md, never a second inline configuration source.
     #[serde(skip)]
     pub identity: String,
@@ -128,6 +132,8 @@ impl Default for SocialConfig {
             max_private_sessions: 16,
             soul: DEFAULT_SOUL.into(),
             persona_files: false,
+            persona_styles: Default::default(),
+            persona_library: Default::default(),
             identity: String::new(),
             conversation_name: None,
             group_profile: None,
