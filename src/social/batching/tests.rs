@@ -62,6 +62,41 @@ fn short_answers() -> Vec<review::Verdict> {
 }
 
 #[test]
+fn layered_persona_keeps_review_and_batching_without_mixing_frozen_styles() {
+    let (_dir, mut config, _history, mut state) = fixture();
+    config.persona_styles.enabled = true;
+    let mut coordinator = Coordinator::default();
+    let review = Review::new(&state, &[1, 2], 0, 100);
+    coordinator.reviewed(&mut state, &review, Ok(short_answers()), 100);
+    assert!(matches!(
+        coordinator.plan(&state, 1, |_| true, &config, 0, 100),
+        Plan::Batch(_)
+    ));
+    for (id, fingerprint) in [(1, "first"), (2, "second")] {
+        state.requests.get_mut(&id).unwrap().persona_snapshot =
+            Some(serde_json::from_value(json!({"content_fingerprint":fingerprint})).unwrap());
+    }
+    assert!(matches!(
+        coordinator.plan(&state, 1, |_| true, &config, 0, 100),
+        Plan::Single
+    ));
+    state.requests.get_mut(&2).unwrap().persona_snapshot =
+        state.requests[&1].persona_snapshot.clone();
+    assert!(matches!(
+        coordinator.plan(&state, 1, |_| true, &config, 0, 100),
+        Plan::Batch(_)
+    ));
+    let active_key = policy_key(&state);
+    state.persona = Some(serde_json::from_value(json!({"revision":1})).unwrap());
+    assert_eq!(policy_key(&state), active_key);
+    assert_ne!(review_policy_key(&state), review.policy);
+    assert!(matches!(
+        coordinator.plan(&state, 1, |_| true, &config, 0, 100),
+        Plan::Review(_)
+    ));
+}
+
+#[test]
 fn separate_authors_share_one_batch_but_keep_outboxes_and_quotes() {
     let (_dir, config, history, mut state) = fixture();
     let batch = Batch::prepare(&state, members(), &config, &history, false)

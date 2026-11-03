@@ -286,7 +286,11 @@ fn allowed_relative(value: &str) -> bool {
             | ["private", "history", "archive.sqlite"]
             | ["persona", "IDENTITY.md"]
             | ["persona", "SOUL.md"]
+            | ["persona", "SOUL_CORE.md"]
     ) || match parts.as_slice() {
+        ["persona", "styles", file] => file
+            .strip_suffix(".md")
+            .is_some_and(super::persona_styles::valid_id),
         ["groups", file] | ["private", "groups", file] => {
             file.strip_suffix(".json").is_some_and(id)
         }
@@ -415,12 +419,26 @@ fn inventory(data: &Path) -> Result<Vec<(PathBuf, String, u64)>> {
     let mut files = Vec::new();
     if exists(&data.join("persona"))? {
         directory(&data.join("persona"), false)?;
-        for relative in [super::persona::IDENTITY_FILE, super::persona::SOUL_FILE] {
+        for relative in [
+            super::persona::IDENTITY_FILE,
+            super::persona::SOUL_FILE,
+            super::persona_styles::CORE_FILE,
+        ] {
             let path = data.join(relative);
             if exists(&path)? {
                 let bytes = regular(&path, 32000)?.metadata()?.len();
                 files.push((path, relative.into(), bytes));
             }
+        }
+        for path in children(&data.join("persona/styles"))? {
+            let name = path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .ok_or_else(|| anyhow::anyhow!("backup_source_name_invalid"))?;
+            let relative = format!("persona/styles/{name}");
+            ensure!(allowed_relative(&relative), "backup_source_name_invalid");
+            let bytes = regular(&path, 16 * 1024)?.metadata()?.len();
+            files.push((path, relative, bytes));
         }
     }
     for prefix in ["", "private/"] {
@@ -867,7 +885,7 @@ fn create_with_space_check(
         }
         record(temp.path(), relative, &mut entries)?;
     }
-    let mut coverage = json!({"basis":"observed_by_this_installation_only","before_archive_import":"unknown_or_previously_pruned","chat_consistency":"latest_durable_json_and_archive_under_state_save_barrier","memory_consistency":"independent_canonical_store_lock_per_group","tasks_consistency":"independent_task_file_lock_per_conversation","documents_consistency":"operation_journals_only_remote_content_not_backed_up","persona":"shared_IDENTITY_and_SOUL_files_when_present","inflight_network_operations":"not_acknowledged_by_backup","excluded":["credentials","auth","configuration_except_persona_files","codex_profiles_and_rollouts","media_pixels","workspaces","gateway_state","derived_memory_mirrors"]});
+    let mut coverage = json!({"basis":"observed_by_this_installation_only","before_archive_import":"unknown_or_previously_pruned","chat_consistency":"latest_durable_json_and_archive_under_state_save_barrier","memory_consistency":"independent_canonical_store_lock_per_group","tasks_consistency":"independent_task_file_lock_per_conversation","documents_consistency":"operation_journals_only_remote_content_not_backed_up","persona":"shared_IDENTITY_SOUL_CORE_and_installed_styles_when_present","inflight_network_operations":"not_acknowledged_by_backup","excluded":["credentials","auth","configuration_except_persona_files","codex_profiles_and_rollouts","media_pixels","workspaces","gateway_state","derived_memory_mirrors"]});
     for (kind, prefix) in [("group", ""), ("private", "private/")] {
         let db = temp.path().join(format!("{prefix}history/archive.sqlite"));
         if db.exists() {
@@ -1202,12 +1220,15 @@ mod tests {
     }
 
     #[test]
-    fn snapshot_exports_only_the_two_shared_persona_files() {
+    fn snapshot_exports_legacy_and_layered_persona_without_other_files() {
         let (_directory, config, _state) = fixture();
         let persona = config.data_dir.join("persona");
         directory(&persona, true).unwrap();
         write_new(&persona.join("IDENTITY.md"), b"Identity fixture").unwrap();
         write_new(&persona.join("SOUL.md"), b"Soul fixture").unwrap();
+        write_new(&persona.join("SOUL_CORE.md"), b"Core fixture").unwrap();
+        directory(&persona.join("styles"), true).unwrap();
+        write_new(&persona.join("styles/default.md"), b"Style fixture").unwrap();
         write_new(&persona.join("other.txt"), b"not included").unwrap();
         let name = make(&config);
         let snapshot = root(&config).unwrap().join(&name);
@@ -1215,6 +1236,8 @@ mod tests {
         for (relative, expected) in [
             ("persona/IDENTITY.md", "Identity fixture"),
             ("persona/SOUL.md", "Soul fixture"),
+            ("persona/SOUL_CORE.md", "Core fixture"),
+            ("persona/styles/default.md", "Style fixture"),
         ] {
             assert!(manifest.files.iter().any(|entry| entry.file == relative));
             assert_eq!(
@@ -1224,6 +1247,8 @@ mod tests {
         }
         assert!(!allowed_relative("persona/other.txt"));
         assert!(!allowed_relative("persona/../auth.json"));
+        assert!(!allowed_relative("persona/styles/../auth.json"));
+        assert!(!allowed_relative("persona/styles/auth.json"));
     }
 
     #[test]

@@ -181,7 +181,7 @@ impl ContextWindows {
 pub fn behavior_settings(config: &SocialConfig) -> Value {
     let default_soul = super::config::DEFAULT_SOUL;
     let fallback = config.soul.trim().is_empty();
-    json!({"current":config.behavior,"defaults":Behavior::default(),"persona":super::persona::settings(config),"soul":{"default":default_soul,"effective":if fallback {default_soul}else{&config.soul},"uses_default":!config.persona_files && (fallback || config.soul==default_soul)},"max_bubbles":config.max_bubbles,"max_bubble_chars":config.max_bubble_chars,
+    json!({"current":config.behavior,"defaults":Behavior::default(),"persona":super::persona::settings(config),"soul":{"default":default_soul,"effective":if config.persona_styles.enabled {&config.persona_library.core} else if fallback {default_soul}else{&config.soul},"uses_default":!config.persona_styles.enabled && !config.persona_files && (fallback || config.soul==default_soul)},"max_bubbles":config.max_bubbles,"max_bubble_chars":config.max_bubble_chars,
         "context_windows":{"jev_messages":config.context_windows.jev_messages.unwrap_or(config.context_messages),"codex_messages":config.context_windows.codex_messages.unwrap_or(config.context_messages),"jev_bot_messages":config.context_windows.jev_bot_messages,"codex_bot_messages":config.context_windows.codex_bot_messages}})
 }
 

@@ -407,7 +407,10 @@ impl SocialConfig {
             matches!(self.reply_format.as_str(), "text" | "markdown"),
             "invalid_reply_format"
         );
-        ensure!(self.soul.chars().count() <= 8000, "soul_too_large");
+        ensure!(
+            self.persona_styles.enabled || self.soul.chars().count() <= 8000,
+            "soul_too_large"
+        );
         super::persona::validate(self)?;
         self.behavior.validate()?;
         self.memory.validate()?;

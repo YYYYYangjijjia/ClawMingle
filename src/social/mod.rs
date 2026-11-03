@@ -35,6 +35,7 @@ mod models;
 mod native_faces;
 mod native_runtime;
 mod persona;
+pub use persona::measurements as persona_measurements;
 mod persona_control;
 mod persona_style_control;
 mod persona_styles;

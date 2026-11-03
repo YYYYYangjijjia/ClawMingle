@@ -58,8 +58,37 @@ pub fn settings(config: &SocialConfig) -> Value {
         "files_enabled": config.persona_files,
         "identity": identity,
         "identity_source": if config.persona_files {IDENTITY_FILE} else {"legacy_soul"},
-        "soul_source": if config.persona_files {SOUL_FILE} else if legacy_default {"default"} else {"social.toml:soul"},
+        "styles_enabled": config.persona_styles.enabled,
+        "styles": config.persona_library.styles.values().map(|s| json!({"id":s.id,"name":s.name,"summary":s.summary})).collect::<Vec<_>>(),
+        "max_style_bytes": config.persona_library.styles.values().map(|s|s.render().expect("validated style is serializable").len()).max().unwrap_or(0),
+        "default_style_id": config.persona_styles.default_style_id,
+        "private_default_style_id": config.persona_styles.private_default_style_id,
+        "soul_source": if config.persona_styles.enabled {super::persona_styles::CORE_FILE} else if config.persona_files {SOUL_FILE} else if legacy_default {"default"} else {"social.toml:soul"},
     })
+}
+
+/// Offline, content-free text estimate using the same estimator as stage 0.
+pub fn measurements(config: &SocialConfig) -> Result<Value> {
+    let mut isolated = config.clone();
+    isolated.enabled_skills.clear();
+    isolated.group_profile = None;
+    isolated.conversation_name = None;
+    isolated.persona_snapshot = None;
+    isolated.integrations = Default::default();
+    let measure = |text: &str| json!({"utf8_bytes":text.len(),"unicode_chars":text.chars().count(),"estimated_text_tokens":super::input_budget::estimate(text)});
+    let mut rows = Vec::new();
+    if config.persona_styles.enabled {
+        for style in config.persona_library.styles.values() {
+            isolated.persona_styles.default_style_id = style.id.clone();
+            let rendered = super::capabilities::instructions(&isolated)?;
+            rows.push(json!({"id":style.id,"persona":measure(&rendered),"style":measure(&style.render()?)}));
+        }
+    } else {
+        rows.push(json!({"id":"legacy","persona":measure(&super::capabilities::instructions(&isolated)?)}));
+    }
+    Ok(
+        json!({"method":"stage0 ascii bytes / 4 rounded up + non-ASCII characters; text estimate, not provider tokens or cache usage", "identity":measure(&config.identity),"core":if config.persona_styles.enabled {Some(measure(&config.persona_library.core))}else{None},"modes":rows}),
+    )
 }
 
 #[cfg(test)]

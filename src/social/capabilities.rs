@@ -26,7 +26,12 @@ pub fn instructions(config: &SocialConfig) -> Result<String> {
     }
     if let Some(profile) = &config.group_profile {
         super::group_profile::validate(&profile.fields)?;
-        if config.persona_styles.enabled {
+        if config.persona_styles.enabled
+            && !config
+                .persona_snapshot
+                .as_ref()
+                .is_some_and(|snapshot| snapshot.legacy)
+        {
             ensure!(
                 profile.fields.style.trim().is_empty(),
                 "persona_group_style_requires_explicit_migration"

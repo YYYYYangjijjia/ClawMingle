@@ -1,7 +1,7 @@
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 
-use super::{Member, policy_key};
+use super::{Member, review_policy_key};
 use crate::model::social::GroupState;
 use crate::social::{config::SocialConfig, jev::JevClient, state::participant_alias};
 
@@ -70,7 +70,7 @@ impl Review {
             members,
             through: state.next_seq.saturating_sub(1),
             epoch,
-            policy: policy_key(state),
+            policy: review_policy_key(state),
             delivered: super::delivered_watermark(state),
             state: json!({"requests":requests,"recent_messages":messages,"delivered_bot_replies":delivered,
                 "now_ms":now,"group_profile":state.group_profile,"identity":state.identity}),

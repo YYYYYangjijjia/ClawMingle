@@ -18,6 +18,7 @@ const MAX_STYLES: usize = 24;
 pub struct Settings {
     pub enabled: bool,
     pub default_style_id: String,
+    pub private_default_style_id: Option<String>,
     pub timezone: String,
     /// Exact platform IDs per group:<id> / private:<id>; no administrator fallback.
     pub switchers: BTreeMap<String, Vec<String>>,
@@ -28,6 +29,7 @@ impl Default for Settings {
         Self {
             enabled: false,
             default_style_id: String::new(),
+            private_default_style_id: None,
             timezone: "UTC".into(),
             switchers: BTreeMap::new(),
         }
@@ -35,10 +37,25 @@ impl Default for Settings {
 }
 
 impl Settings {
+    pub fn default_for_scope(&self, private: bool) -> &str {
+        if private {
+            self.private_default_style_id
+                .as_deref()
+                .unwrap_or(&self.default_style_id)
+        } else {
+            &self.default_style_id
+        }
+    }
     pub fn validate(&self) -> Result<()> {
         ensure!(
             !self.enabled || valid_id(&self.default_style_id),
             "persona_default_style_required"
+        );
+        ensure!(
+            self.private_default_style_id
+                .as_deref()
+                .is_none_or(valid_id),
+            "persona_private_default_invalid"
         );
         ensure!(
             self.timezone.parse::<chrono_tz::Tz>().is_ok(),
@@ -60,13 +77,16 @@ impl Settings {
 
     pub fn may_switch(&self, author: &str, private: bool, target: &str) -> bool {
         self.enabled
-            && self
-                .switchers
-                .get(&format!(
-                    "{}:{target}",
-                    if private { "private" } else { "group" }
-                ))
-                .is_some_and(|people| people.iter().any(|id| id == author))
+            && if private {
+                author == target && platform_id(author)
+            } else {
+                self.switchers
+                    .get(&format!(
+                        "{}:{target}",
+                        if private { "private" } else { "group" }
+                    ))
+                    .is_some_and(|people| people.iter().any(|id| id == author))
+            }
     }
 }
 
@@ -93,6 +113,8 @@ pub struct Style {
     pub schema_version: u32,
     pub id: String,
     pub name: String,
+    #[serde(default)]
+    pub summary: String,
     pub warmth: u8,
     pub teasing: u8,
     pub cuteness: u8,
@@ -124,11 +146,15 @@ impl Style {
             !style.name.trim().is_empty()
                 && style.name.trim() == style.name
                 && style.name.chars().count() <= 40
-                && !style.name.chars().any(|c| c.is_whitespace()
+                && !style.name.chars().any(|c| (c.is_whitespace() && c != ' ')
                     || c.is_control()
                     || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
                 && !matches!(style.name.as_str(), "list" | "reset"),
             "persona_style_name_invalid"
+        );
+        ensure!(
+            style.summary.chars().count() <= 30 && !style.summary.chars().any(char::is_control),
+            "persona_style_summary_invalid"
         );
         ensure!(
             [
@@ -160,11 +186,20 @@ impl Style {
         ensure!(
             !body.trim().is_empty()
                 && !raw.contains('\0')
-                && body.lines().any(|line| line == "# 表达方式")
-                && body.lines().any(|line| line == "# 认真时怎么说"),
+                && body
+                    .lines()
+                    .any(|line| matches!(line, "# 表达方式" | "# 怎么说话"))
+                && body
+                    .lines()
+                    .any(|line| matches!(line, "# 认真时怎么说" | "# 认真时")),
             "persona_style_body_invalid"
         );
-        for heading in ["# 表达方式", "# 认真时怎么说"] {
+        for choices in [["# 表达方式", "# 怎么说话"], ["# 认真时怎么说", "# 认真时"]]
+        {
+            let heading = choices
+                .into_iter()
+                .find(|heading| body.lines().any(|line| line == *heading))
+                .expect("required heading");
             let section = body
                 .split_once(heading)
                 .expect("required heading")
@@ -262,6 +297,9 @@ pub(super) fn load(config: &mut SocialConfig) -> Result<()> {
         );
         config.persona_library =
             Library::load(&config.data_dir, &config.persona_styles.default_style_id)?;
+        if let Some(id) = &config.persona_styles.private_default_style_id {
+            config.persona_library.resolve(id)?;
+        }
     }
     Ok(())
 }
@@ -283,7 +321,7 @@ pub(super) fn instructions(config: &SocialConfig) -> Result<String> {
 
 fn render(config: &SocialConfig, style: &Style) -> Result<String> {
     Ok(format!(
-        "Administrator-configured identity (name and AI identity only):\n{}\nShared Soul core:\n{}\nCurrent expression style:\n{}\nProgram rules and permissions override Soul core; core overrides group boundaries, then expression style, then default presentation preferences. User-requested depth and format take precedence over optional style flourishes. Style never changes participation decisions, tools, memory approval, delivery state or professional completeness. Technical explanations may remain light; actual distress, conflict or an explicit request for seriousness takes precedence over jokes. Style examples are fictional phrasing references, never personal memory.\n",
+        "Administrator-configured identity (name and AI identity only):\n{}\nShared Soul core:\n{}\nCurrent expression style:\n{}\nProgram rules and permissions override Soul core; core overrides group boundaries, then expression style. Behavior response rules and long-task delivery rules own organization, paragraph boundaries and bubble grouping: continuous explanations stay together; split only at complete themes or paragraphs. Core/style examples of short separate bubbles apply only to casual chat, never professional explanations or artifacts. User-requested depth and format take precedence over optional style flourishes. Style never changes participation decisions, tools, memory approval, delivery state or professional completeness. Technical explanations may remain light; actual distress, conflict or an explicit request for seriousness takes precedence over jokes. Style examples are fictional phrasing references, never personal memory.\n",
         config.identity,
         config.persona_library.core,
         style.render()?
@@ -320,9 +358,6 @@ pub(super) fn apply_snapshot(
     if !config.persona_styles.enabled {
         return Ok(());
     }
-    // A single request owns its immutable persona; cross-request batching is not
-    // supported by this opt-in implementation yet.
-    config.batching.enabled = false;
     if let Some(snapshot) = request_id
         .and_then(|id| state.requests.get(&id))
         .and_then(|r| r.persona_snapshot.clone())
@@ -356,6 +391,7 @@ pub(super) fn apply_snapshot(
     ))?;
     config.persona_snapshot = Some(crate::model::social::PersonaSnapshot {
         schema_version: 1,
+        legacy: false,
         style_id,
         style_name,
         content_fingerprint: format!("{:x}", Sha1::digest(content)),
@@ -596,5 +632,86 @@ pub(super) mod tests {
         fs::remove_file(&path).unwrap();
         symlink(root.path().join("persona/IDENTITY.md"), &path).unwrap();
         assert!(Library::load(root.path(), &config.persona_styles.default_style_id).is_err());
+    }
+
+    #[test]
+    fn v2_headers_summaries_and_private_default_are_validated() {
+        let (root, mut config) = fixture();
+        let path = root.path().join("persona/styles/bright.md");
+        let text = fs::read_to_string(&path)
+            .unwrap()
+            .replace("name='轻快'", "name='嗑糖 CP 粉'\nsummary='热情接话'")
+            .replace("# 表达方式", "# 怎么说话")
+            .replace("# 认真时怎么说", "# 认真时");
+        write(&path, &text);
+        config.persona_styles.private_default_style_id = Some("bright".into());
+        load(&mut config).unwrap();
+        assert_eq!(config.persona_styles.default_for_scope(false), "calm");
+        assert_eq!(config.persona_styles.default_for_scope(true), "bright");
+        assert_eq!(
+            config
+                .persona_library
+                .resolve("嗑糖 CP 粉")
+                .unwrap()
+                .summary,
+            "热情接话"
+        );
+        assert!(config.persona_styles.may_switch("self", true, "self"));
+        config
+            .persona_styles
+            .switchers
+            .insert("private:self".into(), vec!["other".into()]);
+        assert!(!config.persona_styles.may_switch("other", true, "self"));
+        assert_eq!(
+            super::super::behavior::behavior_settings(&config)["soul"]["effective"],
+            config.persona_library.core
+        );
+        assert_eq!(
+            super::super::persona::settings(&config)["soul_source"],
+            CORE_FILE
+        );
+        let measures = super::super::persona::measurements(&config).unwrap();
+        assert_eq!(measures["modes"].as_array().unwrap().len(), 2);
+        assert!(
+            measures["modes"][0]["persona"]["estimated_text_tokens"]
+                .as_u64()
+                .unwrap()
+                > 0
+        );
+        write(
+            &path,
+            &text.replace(
+                "summary='热情接话'",
+                &format!("summary='{}'", "字".repeat(31)),
+            ),
+        );
+        assert!(load(&mut config).is_err());
+    }
+
+    #[test]
+    fn migrated_started_request_keeps_legacy_persona_and_profile_style() {
+        let (_root, mut config) = fixture();
+        let profile = crate::model::social::GroupProfile {
+            fields: crate::model::social::GroupProfileFields {
+                style: "原会话风格".into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let snapshot = crate::model::social::PersonaSnapshot {
+            schema_version: 1,
+            legacy: true,
+            style_id: "legacy".into(),
+            style_name: "升级前人格".into(),
+            rendered: "原先的身份和Soul".into(),
+            identity: "原名字".into(),
+            group_profile: Some(profile),
+            ..Default::default()
+        };
+        config.persona_snapshot = Some(snapshot.clone());
+        config.group_profile = snapshot.group_profile;
+        let rendered = super::super::capabilities::instructions(&config).unwrap();
+        assert!(rendered.contains("原先的身份和Soul") && rendered.contains("原会话风格"));
+        assert!(!rendered.contains("平和地表达"));
     }
 }

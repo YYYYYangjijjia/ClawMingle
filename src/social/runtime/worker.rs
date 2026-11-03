@@ -15,6 +15,14 @@ pub(super) async fn group_worker(
     codex: Arc<AppServerHandle>,
     mut inbox: mpsc::Receiver<InboundGatewayEvent>,
 ) -> Result<()> {
+    let config = if target.private() {
+        let mut scoped = (*config).clone();
+        scoped.persona_styles.default_style_id =
+            scoped.persona_styles.default_for_scope(true).to_owned();
+        Arc::new(scoped)
+    } else {
+        config
+    };
     let data_dir = if target.private() {
         config.data_dir.join("private")
     } else {
@@ -555,9 +563,17 @@ pub(super) async fn group_worker(
                                     Ok(Some(batch))=> {
                                         let Some(permit)=codex.try_social_admission() else {continue;};
                                         let workspace=target.workspace(&config)?;
-                                        batch.begin(&mut state)?;
-                                        for m in &batch.members {crate::social::task_feedback::started(state.requests.get_mut(&m.id).expect("batch member"),now);}
-                                        store.save(&state)?;
+                                        let mut candidate=state.clone();
+                                        if effective.persona_styles.enabled {
+                                            let snapshot=effective.persona_snapshot.as_ref().ok_or_else(||anyhow::anyhow!("persona_snapshot_missing"))?;
+                                            for member in &batch.members {
+                                                candidate.requests.get_mut(&member.id).expect("batch member").persona_snapshot.get_or_insert_with(||snapshot.clone());
+                                            }
+                                        }
+                                        batch.begin(&mut candidate)?;
+                                        for m in &batch.members {crate::social::task_feedback::started(candidate.requests.get_mut(&m.id).expect("batch member"),now);}
+                                        store.save(&candidate)?;
+                                        state=candidate;
                                         let (cancel,rx)=oneshot::channel();batch_cancel=Some(cancel);
                                         active_batch=Some(batch.clone());
                                         pacing.started(origin.elapsed().as_millis() as i64);

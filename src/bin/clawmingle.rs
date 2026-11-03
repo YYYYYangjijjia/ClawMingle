@@ -66,6 +66,11 @@ async fn execute() -> Result<()> {
             println!("{}", codex_claw::social::behavior_settings(&config));
             Ok(())
         }
+        "persona-budget" => {
+            ensure!(position == 1, "unexpected_arguments");
+            println!("{}", codex_claw::social::persona_measurements(&config)?);
+            Ok(())
+        }
         "check" => {
             codex_claw::social::check_group_profiles(&config)?;
             ensure!(position == 1, "unexpected_arguments");

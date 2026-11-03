@@ -480,6 +480,9 @@ pub struct PersonaSelection {
 #[serde(default)]
 pub struct PersonaSnapshot {
     pub schema_version: u32,
+    /// Operator migration snapshot of a request started before layered styles.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub legacy: bool,
     pub style_id: String,
     pub style_name: String,
     pub content_fingerprint: String,

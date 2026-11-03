@@ -93,6 +93,10 @@ pub(super) fn policy_key(state: &GroupState) -> String {
     .to_string()
 }
 
+pub(super) fn review_policy_key(state: &GroupState) -> String {
+    serde_json::json!([policy_key(state), state.persona]).to_string()
+}
+
 struct Stamp {
     revision: u64,
     epoch: u64,
@@ -140,7 +144,7 @@ impl Coordinator {
         self.reviewed.get(&id).is_some_and(|stamp| {
             stamp.revision == state.requests[&id].revision
                 && stamp.epoch == epoch
-                && stamp.policy == policy_key(state)
+                && stamp.policy == review_policy_key(state)
                 && now.saturating_sub(stamp.at) < config.batching.review_after_seconds as i64 * 1000
                 && (stamp.unavailable
                     || !super::traffic::optional_chat(state, &state.requests[&id])
@@ -218,7 +222,7 @@ impl Coordinator {
             if self.reviewed.get(&first).is_some_and(|stamp| {
                 stamp.revision == state.requests[&first].revision
                     && stamp.epoch == epoch
-                    && stamp.policy == policy_key(state)
+                    && stamp.policy == review_policy_key(state)
             }) {
                 return Plan::Single;
             }
@@ -233,6 +237,15 @@ impl Coordinator {
                 valid(id)
                     && self.reviewed[id].short
                     && state.requests[id].model_alias == state.requests[&first].model_alias
+                    && (!config.persona_styles.enabled
+                        || state.requests[id]
+                            .persona_snapshot
+                            .as_ref()
+                            .map(|p| &p.content_fingerprint)
+                            == state.requests[&first]
+                                .persona_snapshot
+                                .as_ref()
+                                .map(|p| &p.content_fingerprint))
             })
             .take(config.batching.max_requests)
             .map(|id| Member {
@@ -254,7 +267,7 @@ impl Coordinator {
         answers: Result<Vec<review::Verdict>>,
         now: i64,
     ) {
-        if policy_key(state) != review.policy {
+        if review_policy_key(state) != review.policy {
             return;
         }
         // A failed review retains every request and falls back to ordinary
