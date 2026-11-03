@@ -21,6 +21,7 @@ pub(super) struct Features {
 /// Scope readiness is stable across request revisions. Relevance never changes
 /// the tool set: app-server declares dynamic tools only when a thread starts.
 pub(super) fn apply_scope(config: &mut SocialConfig, private: bool, scope: &str) {
+    config.input_policy.resolve_scope(private, scope);
     config.documents_bound = !private
         && config.documents.enabled
         && config.documents.credential_file.is_some()
@@ -366,6 +367,62 @@ mod tests {
         assert!(!loaded.input_policy.conditional);
         assert!(!loaded.documents_bound);
         assert!(toml::from_str::<SocialConfig>("documents_bound = true").is_err());
+    }
+
+    #[test]
+    fn changing_one_group_override_leaves_other_conversations_settings_and_keys_unchanged() {
+        let state = state("hello");
+        let base = SocialConfig::default();
+        let mut changed = base.clone();
+        changed.input_policy.groups.insert(
+            "target-group".into(),
+            super::super::config::GroupInputPolicy { conditional: true },
+        );
+        let effective = |config: &SocialConfig, private, scope| {
+            let mut config =
+                super::super::control::effective_config_for_scope(config, &state, Some(1), private)
+                    .unwrap();
+            apply_scope(&mut config, private, scope);
+            config
+        };
+        for (private, scope) in [
+            (false, "other-group"),
+            (true, "target-group"),
+            (true, "private-user"),
+        ] {
+            let before = effective(&base, private, scope);
+            let after = effective(&changed, private, scope);
+            assert!(!after.input_policy.conditional);
+            // Steering compares the complete serialized effective settings.
+            assert_eq!(
+                serde_json::to_vec(&before).unwrap(),
+                serde_json::to_vec(&after).unwrap()
+            );
+            assert_eq!(
+                super::super::integration_control::key(&before, &state).unwrap(),
+                super::super::integration_control::key(&after, &state).unwrap()
+            );
+        }
+        let before = effective(&base, false, "target-group");
+        let after = effective(&changed, false, "target-group");
+        assert!(after.input_policy.conditional);
+        assert!(after.input_policy.groups.is_empty());
+        assert_ne!(
+            super::super::integration_control::key(&before, &state).unwrap(),
+            super::super::integration_control::key(&after, &state).unwrap()
+        );
+        assert!(std::ptr::eq(
+            super::super::tool_catalog::catalog_for(&before),
+            super::super::tool_catalog::catalog()
+        ));
+        assert!(!std::ptr::eq(
+            super::super::tool_catalog::catalog_for(&after),
+            super::super::tool_catalog::catalog()
+        ));
+        let legacy_prompt = super::super::runtime::codex_prompt(&state, 1, &before).unwrap();
+        let conditional_prompt = super::super::runtime::codex_prompt(&state, 1, &after).unwrap();
+        assert!(legacy_prompt.contains(super::super::voice::ASR_POLICY));
+        assert!(!conditional_prompt.contains(super::super::voice::ASR_POLICY));
     }
 
     #[test]

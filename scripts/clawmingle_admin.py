@@ -966,7 +966,8 @@ class Manager:
                         '表情包开关或冷却时间不正确。')
                 require(isinstance(body['usage_instructions'], str) and len(body['usage_instructions']) <= 4000
                         and '\0' not in body['usage_instructions'], '表达策略须为不超过 4000 字的文字。')
-                cfg['stickers'] = {key: body[key] for key in STICKER_DEFAULTS}
+                # Preserve operator-only catalogue freeze when saving visible settings.
+                cfg.setdefault('stickers', {}).update({key: body[key] for key in STICKER_DEFAULTS})
             elif section == 'persona':
                 require(set(body) <= {'section', 'identity', 'soul', 'web_search', 'enabled_tools'})
                 require(isinstance(body.get('soul'), str) and len(body['soul']) <= 8000)

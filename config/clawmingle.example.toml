@@ -65,6 +65,10 @@ tool_output_tokens = 4000
 [input_policy]
 conditional = false
 
+# 可单独启用已登记群；未覆盖的群与私聊仍用上面的全局值。
+# [input_policy.groups."YOUR_GROUP_OPENID"]
+# conditional = true
+
 [jev]
 model = "jev-1.14.0"
 credentials_file = "~/.config/clawmingle/jev.env"
@@ -143,6 +147,7 @@ progress_interval_seconds = 45
 
 [stickers]
 auto_collect = true # 新图片自动分类收集；mode-1 不自动收集
+catalog_read_only = false # 冻结机器人素材/元数据/系列写入；仍可读取、发送及更新会话偏好
 enabled = true
 automatic = true
 cooldown_seconds = 0

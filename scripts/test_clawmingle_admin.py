@@ -873,6 +873,28 @@ class ProtectedFileTests(AdminFixture):
 
 
 class TransactionTests(AdminFixture):
+    def test_unrelated_settings_saves_preserve_group_input_policy_and_rollback(self):
+        policy = {'conditional': False, 'groups': {
+            'test-group': {'conditional': True},
+            'another-group': {'conditional': False},
+        }}
+        self.config['input_policy'] = policy
+        self.write(self.config_path, admin.toml_dump(self.config))
+        for body in [
+            {'section': 'general', 'mode': 'mode-3'},
+            self.behavior_body(),
+            {'section': 'persona', 'soul': 'Unchanged scoped rollout.', 'web_search': 'disabled'},
+        ]:
+            with self.subTest(section=body['section']):
+                self.manager.update_config(body)
+                self.assertEqual(tomllib.loads(self.config_path.read_text())['input_policy'], policy)
+        before = self.config_path.read_bytes()
+        self.validation_fails = True
+        with self.assertRaises(admin.AdminError):
+            self.manager.update_config({'section': 'general', 'mode': 'mode-2'})
+        self.assertEqual(self.config_path.read_bytes(), before)
+        self.assertTrue(self.running)
+
     def test_success_stops_validates_and_restores_the_previously_running_service(self):
         self.manager.update_config({'section': 'general', 'mode': 'mode-3'})
         self.assertEqual(tomllib.loads(self.config_path.read_text())['mode'], 'mode-3')
@@ -1561,6 +1583,17 @@ class InteractionAndStickerTests(AdminFixture):
                          {'scope': 'g_guess'}, {'dimension': 'emotion'}, {'operation': []}]:
             with self.subTest(override=override), self.assertRaises(admin.AdminError):
                 self.manager.stickers({**body, **override})
+
+    def test_sticker_settings_preserve_operator_catalogue_freeze(self):
+        self.config['stickers'] = {**admin.STICKER_DEFAULTS, 'catalog_read_only': True}
+        self.write(self.config_path, admin.toml_dump(self.config))
+        self.manager.update_config({'section': 'stickers', **admin.STICKER_DEFAULTS, 'automatic': False})
+        settings = tomllib.loads(self.config_path.read_text())['stickers']
+        self.assertTrue(settings['catalog_read_only'])
+        self.assertFalse(settings['automatic'])
+        self.assertTrue(settings['auto_collect'])
+        with self.assertRaises(admin.AdminError):
+            self.manager.update_config({'section': 'stickers', **admin.STICKER_DEFAULTS, 'catalog_read_only': False})
 
     def test_sticker_auto_collection_setting_is_separate_from_automatic_sending(self):
         body = {'section': 'stickers', **admin.STICKER_DEFAULTS, 'automatic': False, 'auto_collect': True}

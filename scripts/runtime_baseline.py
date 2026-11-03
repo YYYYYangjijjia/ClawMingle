@@ -20,6 +20,8 @@ import statistics
 import subprocess
 import sys
 
+import input_observation
+
 
 STYLES = frozenset(('cute', 'goofy', 'meme', 'ordinary', 'animal', 'person', 'cartoon', 'text', 'teasing'))
 EMOTIONS = frozenset(('happy', 'sad', 'speechless', 'amused', 'calm', 'angry', 'surprised',
@@ -29,6 +31,11 @@ TOOLS = frozenset(('workspace_exec', 'time_now', 'weather_current', 'public_web_
                    'memory_manage', 'task_update', 'public_browser', 'plugin_tools', 'plugin_call',
                    'sticker_lookup', 'sticker_manage', 'identity_manage', 'group_profile_manage'))
 ACTIONS = ('search', 'preview', 'sample', 'send')
+DOCUMENT_ACTIONS = ('retention', 'qq_list', 'qq_cleanup', 'checkpoint_status', 'resume',
+                    'revisions', 'tasks', 'task_create', 'organize', 'draft', 'draft_export',
+                    'status', 'operation', 'list', 'inspect', 'create', 'read', 'find', 'append',
+                    'edit', 'rename', 'delete', 'tools', 'tool', 'invoke', 'import',
+                    'import_progress', 'export', 'export_progress', 'register', 'registration')
 TOKEN_FIELDS = ('input_tokens', 'cached_input_tokens', 'output_tokens')
 MAX_LINE_BYTES = 8 * 1024 * 1024
 
@@ -54,6 +61,7 @@ def integer(value):
 def summary(values):
     values = sorted(values)
     return {'samples': len(values), 'sum': sum(values) if values else None,
+            'mean': statistics.mean(values) if values else None,
             'median': statistics.median(values) if values else None,
             'p90': values[max(0, math.ceil(len(values) * 0.9) - 1)] if values else None,
             'min': values[0] if values else None, 'max': values[-1] if values else None}
@@ -109,7 +117,7 @@ class HistoryIndex:
         finally:
             db.close()
 
-    def read(self, path, channel, since, until):
+    def read(self, path, channel, since, until, group_scope=None):
         if not path.is_file():
             self.coverage['missing_databases'] += 1
             return
@@ -125,6 +133,8 @@ class HistoryIndex:
                         raise ValueError
                     at = message.get('timestamp_ms')
                     self.remember(channel, scope, seq, author, at)
+                    if group_scope is not None and scope != group_scope:
+                        continue
                     if not integer(at) or not since <= at / 1000 < until:
                         continue
                     self.coverage['incoming_in_window'] += 1
@@ -139,7 +149,12 @@ class HistoryIndex:
                                 self.images['jev_silent_image_only'] += 1
                 except (ValueError, TypeError, KeyError, AttributeError):
                     self.coverage['invalid_history_rows'] += 1
-            for sent, at, raw in db.execute('SELECT sent,timestamp_ms,json FROM bubbles'):
+            query = 'SELECT sent,timestamp_ms,json FROM bubbles'
+            parameters = ()
+            if group_scope is not None:
+                query += ' WHERE scope=?'
+                parameters = (group_scope,)
+            for sent, at, raw in db.execute(query, parameters):
                 try:
                     bubble = json.loads(raw)
                     image = bubble.get('image') or {}
@@ -191,7 +206,17 @@ def projections_from_text(text):
                 continue
             request = outer['current_request']
             messages = request['messages']
-            if not integer(request.get('id')) or not integer(request.get('revision')) or not isinstance(messages, list):
+            if not isinstance(messages, list):
+                continue
+            normal = integer(request.get('id')) and integer(request.get('revision'))
+            members = outer.get('requests')
+            batch = (not normal and isinstance(members, list) and 2 <= len(members) <= 8
+                     and all(isinstance(member, dict) and integer(member.get('id'))
+                             and integer(member.get('revision'))
+                             and isinstance(member.get('source_seqs'), list)
+                             and member['source_seqs'] and all(integer(seq) for seq in member['source_seqs'])
+                             for member in members))
+            if not normal and not batch:
                 continue
             refs = []
             for message in messages:
@@ -206,14 +231,17 @@ def projections_from_text(text):
                     at = round(local * 1000) if local is not None else None
                 refs.append((seq, speaker, at))
             if refs:
+                if batch and {seq for seq, _, _ in refs} != {seq for member in members for seq in member['source_seqs']}:
+                    continue
                 long_task = (outer.get('task_interaction') or {}).get('long_task_selected')
-                yield tuple(refs), request.get('style') == 'chat', long_task if isinstance(long_task, bool) else None
+                yield tuple(refs), None if batch else request.get('style') == 'chat', long_task if isinstance(long_task, bool) else None
         except (ValueError, TypeError, KeyError, AttributeError):
             continue
 
 
 @dataclass
 class Turn:
+    identity: tuple | None = None
     started: float | None = None
     completed: float | None = None
     root: str | None = None
@@ -221,6 +249,7 @@ class Turn:
     styles: set = field(default_factory=set)
     long_task: bool = False
     long_task_signal_seen: bool = False
+    batch: bool = False
     usage: dict = field(default_factory=dict)
     usage_order: dict = field(default_factory=dict)
     tool_order: dict = field(default_factory=dict)
@@ -297,7 +326,7 @@ def read_rollouts(directory, until):
                 if turn_id is None:
                     continue
                 key = (session, turn_id)
-                turn = turns.setdefault(key, Turn())
+                turn = turns.setdefault(key, Turn(identity=key))
                 if event == 'task_started':
                     turn.started = timestamp(payload.get('started_at')) or at
                 elif kind == 'turn_context' and turn.started is None:
@@ -313,7 +342,10 @@ def read_rollouts(directory, until):
                         if isinstance(content, dict) and isinstance(content.get('text'), str):
                             for refs, casual, long_task in projections_from_text(content['text']):
                                 turn.refs.update(refs)
-                                turn.styles.add(casual)
+                                if casual is None:
+                                    turn.batch = True
+                                else:
+                                    turn.styles.add(casual)
                                 turn.long_task |= long_task is True
                                 turn.long_task_signal_seen |= long_task is not None
                 elif kind == 'token_usage_record':
@@ -360,7 +392,8 @@ def read_rollouts(directory, until):
                         except ValueError:
                             arguments = None
                     action = arguments.get('action') if isinstance(arguments, dict) else None
-                    action = action if tool == 'sticker_lookup' and action in ACTIONS else 'other'
+                    allowed_actions = ACTIONS if tool == 'sticker_lookup' else DOCUMENT_ACTIONS if tool == 'group_documents' else ()
+                    action = action if action in allowed_actions else 'other'
                     success = item.get('success') if isinstance(item.get('success'), bool) else None
                     observation = (tool, action, success)
                     if item_id in turn.tools:
@@ -385,7 +418,12 @@ def measure_turns(turns):
     totals = [tuple(sum(row[i] for row in turn.usage.values()) for i in range(3)) for turn in usage_turns]
     responses = [row for turn in usage_turns for row in turn.usage.values()]
     first_responses = [turn.usage[min(turn.usage, key=turn.usage_order.__getitem__)] for turn in usage_turns]
+    by_ordinal = defaultdict(list)
+    for turn in usage_turns:
+        for ordinal, ident in enumerate(sorted(turn.usage, key=turn.usage_order.__getitem__), 1):
+            by_ordinal[ordinal].append(turn.usage[ident])
     calls, actions, successes = Counter(), Counter(), Counter()
+    document_actions, document_successes, document_unknown = Counter(), Counter(), Counter()
     lookup, searches, searches_to_send, searches_to_successful_send = 0, 0, 0, 0
     for turn in turns:
         if turn.conflicted_tools:
@@ -395,6 +433,10 @@ def measure_turns(turns):
         for item_id in sorted(turn.tools, key=turn.tool_order.__getitem__):
             tool, action, success = turn.tools[item_id]
             calls[tool] += 1
+            if tool == 'group_documents':
+                document_actions[action] += 1
+                document_successes[action] += int(success is True)
+                document_unknown[action] += int(success is None)
             if tool == 'sticker_lookup':
                 actions[action] += 1
                 successful_send_after_search |= action == 'send' and success is True and 'search' in actions_this_turn
@@ -414,8 +456,19 @@ def measure_turns(turns):
         'tokens_per_observed_turn': {field: summary([row[i] for row in totals]) for i, field in enumerate(TOKEN_FIELDS)},
         'tokens_per_recorded_response': {field: summary([row[i] for row in responses]) for i, field in enumerate(TOKEN_FIELDS)},
         'tokens_first_recorded_response_per_turn': {field: summary([row[i] for row in first_responses]) for i, field in enumerate(TOKEN_FIELDS)},
+        'tokens_by_recorded_response_ordinal': {
+            str(ordinal): {field: summary([row[i] for row in rows]) for i, field in enumerate(TOKEN_FIELDS)}
+            for ordinal, rows in sorted(by_ordinal.items())},
         'model_roundtrips_per_observed_turn': summary([len(turn.usage) for turn in usage_turns]),
         'tool_completed_events': dict(sorted(calls.items())),
+        'group_documents_actions': {action: document_actions[action] for action in (*DOCUMENT_ACTIONS, 'other')},
+        'group_documents_successful_actions': {action: document_successes[action] for action in (*DOCUMENT_ACTIONS, 'other')},
+        'group_documents_failed_actions': {
+            action: document_actions[action] - document_successes[action] - document_unknown[action]
+            for action in (*DOCUMENT_ACTIONS, 'other')},
+        'group_documents_unknown_outcome_actions': {action: document_unknown[action] for action in (*DOCUMENT_ACTIONS, 'other')},
+        'completed_turn_duration_ms': summary([round((turn.completed - turn.started) * 1000)
+            for turn in turns if turn.started is not None and turn.completed is not None and turn.completed >= turn.started]),
         'sticker_lookup_actions': {action: actions[action] for action in (*ACTIONS, 'other')},
         'sticker_lookup_successful_actions': {action: successes[action] for action in (*ACTIONS, 'other')},
         'turns_with_sticker_lookup': lookup, 'sticker_lookup_observed_turn_ratio': ratio(lookup, len(turns)),
@@ -453,7 +506,9 @@ def inventory(path):
     return result
 
 
-def collect(data_dir, since, until, include_private=False):
+def collect(data_dir, since, until, include_private=False, group_scope=None):
+    if group_scope is not None and (include_private or not isinstance(group_scope, str) or not group_scope):
+        raise MeasurementError('group_cohort_requires_group_only')
     if not data_dir.is_absolute() or data_dir.is_symlink() or '.codex' in data_dir.resolve().parts:
         raise MeasurementError('explicit_bot_data_dir_required')
     root = data_dir.resolve()
@@ -462,7 +517,7 @@ def collect(data_dir, since, until, include_private=False):
     index = HistoryIndex()
     # Read both identity indices even in group-only mode: a shared source seq and
     # author in two scopes must be rejected, not accidentally assigned to a group.
-    index.read(private_path(root, 'history/archive.sqlite'), 'group', since, until)
+    index.read(private_path(root, 'history/archive.sqlite'), 'group', since, until, group_scope)
     private_index = HistoryIndex()
     private_db = private_path(root, 'private/history/archive.sqlite')
     if private_db.is_file():
@@ -477,7 +532,7 @@ def collect(data_dir, since, until, include_private=False):
         index.images.update(private_index.images)
         index.delivery.update(private_index.delivery)
     turns, coverage = read_rollouts(private_path(root, 'runtime/codex/sessions'), until)
-    selected, casual, children, unknown = [], [], [], []
+    selected, casual, children, unknown, batches = [], [], [], [], []
     matched_roots = {}
     for key, turn in turns.items():
         if turn.started is None or not since <= turn.started < until:
@@ -494,8 +549,14 @@ def collect(data_dir, since, until, include_private=False):
         if channel == 'private' and not include_private:
             coverage['private_turns_excluded'] += 1
             continue
-        selected.append(turn)
+        if group_scope is not None and (channel != 'group' or scope != group_scope):
+            coverage['outside_group_cohort_turns'] += 1
+            continue
         matched_roots.setdefault(key[1], []).append((channel, scope))
+        if turn.batch:
+            batches.append(turn)
+            continue
+        selected.append(turn)
         if turn.styles == {True}:
             if turn.long_task:
                 coverage['chat_style_long_task_turns_excluded'] += 1
@@ -512,11 +573,15 @@ def collect(data_dir, since, until, include_private=False):
         else:
             coverage['subagent_parent_unmatched_turns'] += 1
     image = index.images
+    observation = input_observation.read(private_path(root, 'runtime/input-observation.jsonl'), until,
+                                         DOCUMENT_ACTIONS)
+    observation.associate(turns)
     return {
-        'schema_version': 2,
+        'schema_version': 3,
         'window': {'since': datetime.fromtimestamp(since, timezone.utc).isoformat(),
                    'until_exclusive': datetime.fromtimestamp(until, timezone.utc).isoformat(),
                    'scope': 'group_and_private' if include_private else 'group',
+                   'group_cohort_selected': group_scope is not None,
                    'turn_basis': 'turn_started_at; only records before until are included',
                    'private_identity_index_only': not include_private and private_db.is_file()},
         'definitions': {
@@ -534,7 +599,15 @@ def collect(data_dir, since, until, include_private=False):
         },
         'coverage': dict(sorted(coverage.items())), 'history_coverage': dict(sorted(index.coverage.items())),
         'chat': measure_turns(selected), 'casual_chat': measure_turns(casual),
+        'batch_chat': measure_turns(batches),
         'subagents_of_selected_chat': measure_turns(selected_children),
+        'input_observation': {
+            'coverage': observation.coverage,
+            'chat': observation.measure(selected),
+            'casual_chat': observation.measure(casual),
+            'batch_chat': observation.measure(batches),
+            'subagents_of_selected_chat': observation.measure(selected_children),
+        },
         'unmatched_bot_turns': {'turns': len(unknown), 'metrics': None},
         'sticker_delivery': {key: index.delivery[key] for key in ('sent_in_window', 'sent_missing_timestamp',
                              'unknown_in_window', 'unknown_current_snapshot', 'unknown_missing_timestamp', 'inconsistent_sent_state')},
@@ -575,6 +648,22 @@ class Parser(argparse.ArgumentParser):
         raise MeasurementError('invalid_arguments')
 
 
+def group_from_file(path):
+    """Keep the local cohort identity out of command lines and report metadata."""
+    if path is None:
+        return None
+    if not path.is_absolute() or path.is_symlink() or not path.is_file():
+        raise MeasurementError('invalid_group_cohort_file')
+    with path.open('rb') as handle:
+        raw = handle.read(1025)
+    if not raw or len(raw) > 1024:
+        raise MeasurementError('invalid_group_cohort_file')
+    value = raw.decode('utf-8').strip()
+    if not value or any(char.isspace() for char in value):
+        raise MeasurementError('invalid_group_cohort_file')
+    return value
+
+
 def main(argv=None):
     try:
         parser = Parser(description=__doc__)
@@ -583,11 +672,12 @@ def main(argv=None):
         parser.add_argument('--until', required=True)
         parser.add_argument('--output', required=True, type=Path)
         parser.add_argument('--include-private', action='store_true')
+        parser.add_argument('--group-id-file', type=Path)
         args = parser.parse_args(argv)
         since, until = timestamp(args.since), timestamp(args.until)
         if since is None or until is None:
             raise MeasurementError('timezone_aware_window_required')
-        report = collect(args.data_dir, since, until, args.include_private)
+        report = collect(args.data_dir, since, until, args.include_private, group_from_file(args.group_id_file))
         write_report(args.output, report, Path(__file__).resolve().parent.parent)
         print('{"ok":true}')
         return 0

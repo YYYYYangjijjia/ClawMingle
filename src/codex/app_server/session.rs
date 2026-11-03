@@ -325,6 +325,9 @@ impl AppServerSession {
                             .with_codex_authority(self.supervisor.clone()),
                     )?;
                 }
+                if let Some(observer) = &input.observer {
+                    guard.set_observer(observer.clone())?;
+                }
                 if let Some(query) = &input.documents {
                     guard.set_documents(query.clone())?;
                 }
@@ -417,6 +420,9 @@ impl AppServerSession {
                 .context("turn/start")?;
             let turn_id = turn_resp.turn.id.clone();
             started_turn = Some(turn_id.clone());
+            if let Some(observer) = &input.observer {
+                observer(&thread_id, &turn_id, super::TurnObservation::Started);
+            }
             if let Some(guard) = &tools_guard {
                 guard.bind_turn(&turn_id)?;
             }
@@ -449,6 +455,7 @@ impl AppServerSession {
                 steer_sequence: 0,
                 activity: crate::codex::app_server::activity::ActivityGate::default(),
                 model_observer: input.model_observer.take(),
+                observer: input.observer.take(),
                 model_failure: None,
             };
             let outcome = runner.drive().await?;
@@ -1026,6 +1033,7 @@ struct TurnRunner<'a> {
     steer_sequence: u64,
     activity: crate::codex::app_server::activity::ActivityGate,
     model_observer: Option<super::admission::ModelObserver>,
+    observer: Option<super::TurnObserver>,
     model_failure: Option<super::admission::ModelFailure>,
 }
 
@@ -1122,6 +1130,9 @@ impl TurnRunner<'_> {
                             self.steer_client_id = Some(client_id);
                             self.steer_consumed = false;
                             self.state.final_agent_text_parts.clear();
+                        }
+                        if accepted && let (Some(observer), Some(metadata)) = (&self.observer, &steer.observation) {
+                            observer(&self.thread_id, &self.turn_id, super::TurnObservation::SteerAccepted(metadata));
                         }
                         let _ = steer.acknowledged.send(accepted);
                         if !accepted {
@@ -1696,6 +1707,7 @@ mod tests {
                 steer_sequence: 0,
                 activity: crate::codex::app_server::activity::ActivityGate::default(),
                 model_observer: None,
+                observer: None,
                 model_failure: None,
             };
             let error = timeout(INTERRUPT_WAIT + Duration::from_secs(2), runner.drive())
@@ -1833,9 +1845,21 @@ while IFS= read -r next; do :; done
         tx.send(super::super::SocialSteer {
             text: "updated requirement".into(),
             acknowledged: ack,
+            observation: Some(serde_json::json!({"revision":2})),
         })
         .await
         .unwrap();
+        let observed = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let captured = observed.clone();
+        let observer: super::super::TurnObserver = Arc::new(move |thread, turn, event| {
+            if let super::super::TurnObservation::SteerAccepted(metadata) = event {
+                captured.lock().unwrap().push((
+                    thread.to_owned(),
+                    turn.to_owned(),
+                    metadata.clone(),
+                ));
+            }
+        });
         let mut runner = TurnRunner {
             native: None,
             tool_cancel: None,
@@ -1855,6 +1879,7 @@ while IFS= read -r next; do :; done
             steer_sequence: 0,
             activity: crate::codex::app_server::activity::ActivityGate::default(),
             model_observer: None,
+            observer: Some(observer),
             model_failure: None,
         };
         let result = timeout(Duration::from_secs(3), runner.drive())
@@ -1862,6 +1887,18 @@ while IFS= read -r next; do :; done
             .unwrap()
             .unwrap();
         assert_eq!(acknowledged.await.unwrap(), accepted);
+        let observed = observed.lock().unwrap().clone();
+        assert_eq!(observed.len(), usize::from(accepted));
+        if accepted {
+            assert_eq!(
+                observed[0],
+                (
+                    "thread-current".into(),
+                    "turn-current".into(),
+                    serde_json::json!({"revision":2})
+                )
+            );
+        }
         if accepted && !produces_final {
             assert!(matches!(result, TurnOutcome::Completed));
             assert!(runner.steer_consumed);

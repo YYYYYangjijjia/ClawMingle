@@ -205,6 +205,7 @@ struct ActiveTurn {
     messages: Option<super::MessageQuery>,
     qq_info: Option<super::QqQuery>,
     documents: Option<super::QqQuery>,
+    observer: Option<super::TurnObserver>,
     interaction: Option<super::QqQuery>,
     identity: Option<super::QqQuery>,
     persona: Option<super::QqQuery>,
@@ -238,6 +239,7 @@ pub struct Lease {
     pub messages: Option<super::MessageQuery>,
     pub qq_info: Option<super::QqQuery>,
     pub documents: Option<super::QqQuery>,
+    pub observer: Option<super::TurnObserver>,
     pub interaction: Option<super::QqQuery>,
     pub identity: Option<super::QqQuery>,
     pub persona: Option<super::QqQuery>,
@@ -295,6 +297,7 @@ impl Registry {
                 messages: None,
                 qq_info: None,
                 documents: None,
+                observer: None,
                 interaction: None,
                 identity: None,
                 persona: None,
@@ -476,6 +479,7 @@ impl Registry {
             messages: active.messages.clone(),
             qq_info: active.qq_info.clone(),
             documents: active.documents.clone(),
+            observer: active.observer.clone(),
             interaction: active.interaction.clone(),
             identity: active.identity.clone(),
             persona: active.persona.clone(),
@@ -769,6 +773,21 @@ impl Guard {
             .ok_or_else(|| anyhow::anyhow!("social_tool_activation_inactive"))?;
         ensure!(active.qq_info.is_none(), "social_qq_reader_already_bound");
         active.qq_info = Some(query);
+        Ok(())
+    }
+    pub fn set_observer(&self, observer: super::TurnObserver) -> Result<()> {
+        let mut state = self
+            .registry
+            .state
+            .lock()
+            .map_err(|_| anyhow::anyhow!("social_tool_registry_unavailable"))?;
+        let active = state
+            .active
+            .get_mut(&self.thread_id)
+            .filter(|active| active.activation == self.activation)
+            .ok_or_else(|| anyhow::anyhow!("social_tool_activation_inactive"))?;
+        ensure!(active.observer.is_none(), "social_observer_already_bound");
+        active.observer = Some(observer);
         Ok(())
     }
     pub fn set_documents(&self, query: super::QqQuery) -> Result<()> {

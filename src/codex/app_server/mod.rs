@@ -67,6 +67,8 @@ pub type QqQuery = Arc<
 pub struct SocialSteer {
     pub text: String,
     pub acknowledged: oneshot::Sender<bool>,
+    /// Host-owned metadata only; never serialized into model input.
+    pub observation: Option<serde_json::Value>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -77,10 +79,31 @@ pub struct UnconfirmedInterrupt;
 #[error("codex_steer_without_consumed_final")]
 pub struct SteerIncomplete;
 
+/// Optional host telemetry. This callback cannot authorize or change execution.
+pub enum TurnObservation<'a> {
+    Started,
+    SteerAccepted(&'a serde_json::Value),
+    ToolStarted {
+        call_id: &'a str,
+        tool: &'a str,
+    },
+    ToolCompleted {
+        call_id: &'a str,
+        tool: &'a str,
+        action: Option<&'a str>,
+        success: Option<bool>,
+        has_operation_instructions: bool,
+        outcome_unknown: bool,
+        delivered: bool,
+    },
+}
+pub type TurnObserver = Arc<dyn for<'a> Fn(&str, &str, TurnObservation<'a>) + Send + Sync>;
+
 #[derive(Default)]
 pub struct SocialTurnInput {
     pub admission: Option<admission::ModelPermit>,
     pub model_observer: Option<admission::ModelObserver>,
+    pub observer: Option<TurnObserver>,
     pub images: Vec<String>,
     pub tools: Vec<String>,
     pub tool_catalog: ToolCatalog,

@@ -41,6 +41,8 @@ pub const DEFAULT_USAGE_INSTRUCTIONS: &str = "表情包与 emoji 用来传达情
 #[serde(default, deny_unknown_fields)]
 pub struct StickerSettings {
     pub auto_collect: bool,
+    /// Freeze bot-side assets, metadata and series; delivery and preferences stay writable.
+    pub catalog_read_only: bool,
     pub enabled: bool,
     pub automatic: bool,
     pub cooldown_seconds: u64,
@@ -53,6 +55,7 @@ impl Default for StickerSettings {
             enabled: true,
             automatic: true,
             auto_collect: true,
+            catalog_read_only: false,
             cooldown_seconds: 0,
             usage_instructions: String::new(),
         }
@@ -200,6 +203,7 @@ struct State {
 
 pub struct StickerStore {
     root: PathBuf,
+    catalog_read_only: bool,
 }
 fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha1::digest(bytes))
@@ -450,7 +454,23 @@ impl StickerStore {
         super::store::private_directory(data_dir)?;
         let root = data_dir.join("stickers");
         super::store::private_directory(&root)?;
-        Ok(Self { root })
+        Ok(Self {
+            root,
+            catalog_read_only: false,
+        })
+    }
+    /// Bot paths honor the runtime freeze. Operator CLI/admin calls use `new`.
+    pub fn for_bot(data_dir: &Path, settings: &StickerSettings) -> Result<Self> {
+        let mut store = Self::new(data_dir)?;
+        store.catalog_read_only = settings.catalog_read_only;
+        Ok(store)
+    }
+    fn mutate_catalogue<T>(
+        &self,
+        action: impl FnOnce(&File, &mut State) -> Result<T>,
+    ) -> Result<T> {
+        ensure!(!self.catalog_read_only, "sticker_catalog_read_only");
+        self.access(true, action)
     }
     fn access<T>(
         &self,
@@ -509,6 +529,10 @@ impl StickerStore {
         );
         let migrated = state.schema == 1;
         if migrated {
+            ensure!(
+                !self.catalog_read_only,
+                "sticker_catalog_migration_required"
+            );
             migrate_legacy(&directory, &mut state)?;
         }
         let migrated_assets = if migrated {
@@ -604,7 +628,7 @@ impl StickerStore {
             created_at: now,
         };
         series.validate()?;
-        self.access(true, |directory, state| {
+        self.mutate_catalogue(|directory, state| {
             if let Some(existing) = state.catalogue.series.iter().find(|series| series.id == id) {
                 ensure!(existing.name == name, "sticker_series_exists");
                 return Ok(existing.clone());
@@ -683,7 +707,7 @@ impl StickerStore {
             let image = decode::decode(&item.bytes)?;
             decoded.push((id, item, image));
         }
-        self.access(true, |directory, state| {
+        self.mutate_catalogue(|directory, state| {
             ensure!(
                 state
                     .catalogue
@@ -816,7 +840,7 @@ impl StickerStore {
             });
         }
         let decoded = decode::decode(bytes)?;
-        self.access(true, |directory, state| {
+        self.mutate_catalogue(|directory, state| {
             if let Some(existing) = state.catalogue.assets.iter().find(|asset| asset.id == id) {
                 let (original, _) = read_asset(directory, existing)?;
                 ensure!(original == bytes, "sticker_digest_collision");
@@ -873,7 +897,7 @@ impl StickerStore {
     /// Claim one persisted metadata attempt. A restart cannot reset retry limits.
     pub fn begin_annotation(&self, id: &str, revision: u64, now: i64) -> Result<StickerAsset> {
         ensure!(now >= 0, "sticker_time_invalid");
-        self.access(true, |_, state| {
+        self.mutate_catalogue(|_, state| {
             let next_revision = next_revision(state)?;
             let asset = state
                 .catalogue
@@ -900,7 +924,7 @@ impl StickerStore {
     }
     /// Foreground preemption is not a failed metadata attempt. Keep the backoff.
     pub fn defer_annotation(&self, id: &str, revision: u64) -> Result<()> {
-        self.access(true, |_, state| {
+        self.mutate_catalogue(|_, state| {
             let next = next_revision(state)?;
             if let Some(asset) = state.catalogue.assets.iter_mut().find(|a| {
                 a.id == id && a.revision == revision && a.metadata_status == MetadataStatus::Pending
@@ -945,7 +969,7 @@ impl StickerStore {
         metadata.validate()?;
         classification.validate(true)?;
         ensure!(now >= 0, "sticker_time_invalid");
-        self.access(true, |_, state| {
+        self.mutate_catalogue(|_, state| {
             let next_revision = next_revision(state)?;
             let asset = state
                 .catalogue
@@ -979,7 +1003,7 @@ impl StickerStore {
             now >= 0 && valid_series_id(series_id),
             "sticker_move_invalid"
         );
-        let (previous, moved) = self.access(true, |directory, state| {
+        let (previous, moved) = self.mutate_catalogue(|directory, state| {
             ensure!(
                 state
                     .catalogue
@@ -1039,7 +1063,7 @@ impl StickerStore {
     ) -> Result<StickerAsset> {
         metadata.validate()?;
         ensure!(now >= 0, "sticker_time_invalid");
-        self.access(true, |_, state| {
+        self.mutate_catalogue(|_, state| {
             let next_revision = state
                 .catalogue
                 .revision
@@ -1061,7 +1085,7 @@ impl StickerStore {
         })
     }
     pub fn remove(&self, id: &str, revision: u64) -> Result<()> {
-        let removed = self.access(true, |directory, state| {
+        let removed = self.mutate_catalogue(|directory, state| {
             let index = state
                 .catalogue
                 .assets
@@ -1609,6 +1633,108 @@ mod tests {
     }
     use image::ImageEncoder;
     #[test]
+    fn frozen_bot_store_rejects_catalogue_writes_and_preserves_delivery_state() {
+        let (temp, store) = setup();
+        let asset = store.upload(&png(), metadata(), 1).unwrap();
+        store.create_series("cats", "Cats", 2).unwrap();
+        let mut pending_bytes = Vec::new();
+        image::codecs::png::PngEncoder::new(&mut pending_bytes)
+            .write_image(&[0, 255, 0, 255], 1, 1, image::ExtendedColorType::Rgba8)
+            .unwrap();
+        let pending = store.ingest_candidate(&pending_bytes, 2).unwrap();
+        let settings = StickerSettings {
+            catalog_read_only: true,
+            ..Default::default()
+        };
+        let frozen = StickerStore::for_bot(temp.path(), &settings).unwrap();
+        let manifest = temp.path().join("stickers/catalogue.json");
+        let before = std::fs::read(&manifest).unwrap();
+        assert!(frozen.create_series("new", "New", 3).is_err());
+        assert!(
+            frozen
+                .upload_batch(
+                    vec![StickerImport {
+                        bytes: png(),
+                        metadata: metadata(),
+                        classification: classification()
+                    }],
+                    DEFAULT_SERIES,
+                    3
+                )
+                .is_err()
+        );
+        assert!(
+            frozen
+                .begin_annotation(&pending.id, pending.revision, 3)
+                .is_err()
+        );
+        assert!(
+            frozen
+                .defer_annotation(&pending.id, pending.revision)
+                .is_err()
+        );
+        assert!(
+            frozen
+                .complete_metadata(
+                    &pending.id,
+                    pending.revision,
+                    metadata(),
+                    classification(),
+                    3
+                )
+                .is_err()
+        );
+        assert!(
+            frozen
+                .update_classified(&asset.id, asset.revision, metadata(), classification(), 3)
+                .is_err()
+        );
+        assert!(
+            frozen
+                .update(&asset.id, asset.revision, metadata(), 3)
+                .is_err()
+        );
+        assert!(
+            frozen
+                .move_to_series(&asset.id, asset.revision, "cats", 3)
+                .is_err()
+        );
+        assert!(frozen.remove(&asset.id, asset.revision).is_err());
+        // A new valid candidate also cannot create blobs or an index entry.
+        let mut unknown = Vec::new();
+        image::codecs::png::PngEncoder::new(&mut unknown)
+            .write_image(&[0, 0, 255, 255], 1, 1, image::ExtendedColorType::Rgba8)
+            .unwrap();
+        assert!(frozen.ingest_candidate(&unknown, 3).is_err());
+        assert_eq!(std::fs::read(&manifest).unwrap(), before);
+        assert_eq!(
+            frozen.select(&asset.id, asset.revision).unwrap().original,
+            png()
+        );
+        assert_eq!(
+            frozen.find_bytes(&pending_bytes).unwrap().unwrap().id,
+            pending.id
+        );
+        assert!(frozen.find_bytes(&unknown).unwrap().is_none());
+        assert!(!temp.path().join("stickers/series/new").exists());
+        assert!(frozen.can_send("scope", "R1", false, 3, &settings).unwrap());
+        frozen
+            .record_delivery("scope", "R1", &asset.id, DeliveryOutcome::Sent, 3)
+            .unwrap();
+        assert!(!frozen.can_send("scope", "R1", false, 3, &settings).unwrap());
+        let after: Value = serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
+        let before: Value = serde_json::from_slice(&before).unwrap();
+        assert_eq!(after["catalogue"], before["catalogue"]);
+        assert_eq!(after["locations"], before["locations"]);
+        assert_ne!(after["usage"], before["usage"]);
+        assert!(!StickerSettings::default().catalog_read_only);
+        assert!(
+            !toml::from_str::<StickerSettings>("")
+                .unwrap()
+                .catalog_read_only
+        );
+    }
+    #[test]
     fn empty_library_import_cas_and_snapshot_survives_remove() {
         let (_temp, store) = setup();
         assert!(store.catalogue().unwrap().assets.is_empty());
@@ -1954,6 +2080,18 @@ mod tests {
             file.write_all(&content).unwrap();
         }
         std::fs::write(&manifest, serde_json::to_vec(&state).unwrap()).unwrap();
+        let before = std::fs::read(&manifest).unwrap();
+        let frozen = StickerStore::for_bot(
+            temp.path(),
+            &StickerSettings {
+                catalog_read_only: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(frozen.select(&asset.id, asset.revision).is_err());
+        assert_eq!(std::fs::read(&manifest).unwrap(), before);
+        assert!(root.join(original_name(&asset).unwrap()).exists());
         let selected = store.select(&asset.id, asset.revision).unwrap();
         assert_eq!(selected.asset.id, asset.id);
         assert_eq!(selected.asset.revision, asset.revision);

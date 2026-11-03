@@ -138,7 +138,7 @@ pub fn known_inputs(
     scope: &str,
     inputs: &[BoundImage],
 ) -> Result<Vec<Value>> {
-    let store = StickerStore::new(&config.data_dir)?;
+    let store = StickerStore::for_bot(&config.data_dir, &config.stickers)?;
     let mut result = Vec::new();
     for image in inputs {
         let known = store.find_bytes(&image.bytes)?;
@@ -149,7 +149,7 @@ pub fn known_inputs(
         {
             observe(config, scope, image, asset)?;
         }
-        result.push(json!({"image_ref":image.reference,"source_seq":image.source_seq,"current_human_image":image.current,"auto_collect":config.stickers.enabled&&config.stickers.auto_collect&&config.mode!=ParticipationMode::Mentions&&image.current,"known_asset":known}));
+        result.push(json!({"image_ref":image.reference,"source_seq":image.source_seq,"current_human_image":image.current,"auto_collect":config.stickers.enabled&&config.stickers.auto_collect&&!config.stickers.catalog_read_only&&config.mode!=ParticipationMode::Mentions&&image.current,"known_asset":known}));
     }
     Ok(result)
 }
@@ -166,7 +166,7 @@ pub fn accept_judgment(
     {
         return Ok(());
     }
-    let store = StickerStore::new(&config.data_dir)?;
+    let store = StickerStore::for_bot(&config.data_dir, &config.stickers)?;
     for input in inputs {
         let index = input
             .reference
@@ -185,7 +185,7 @@ pub fn accept_judgment(
             });
         if let Some(asset) = known {
             observe(config, scope, input, &asset)?;
-        } else if approved {
+        } else if approved && !config.stickers.catalog_read_only {
             let asset = store.ingest_candidate(&input.bytes, chrono::Utc::now().timestamp())?;
             observe(config, scope, input, &asset)?;
         }
@@ -315,6 +315,18 @@ pub fn query_with_queue(
                 "sticker_disabled_or_oversize"
             );
             let args: Args = serde_json::from_str(raw)?;
+            if config.stickers.catalog_read_only
+                && matches!(
+                    args.action.as_str(),
+                    "classify" | "save" | "annotate" | "series_create" | "move" | "remove"
+                )
+            {
+                return Ok((
+                    json!({"ok":false,"error":"sticker_catalog_read_only",
+                    "hint":"The host has frozen the sticker catalogue. Search, preview, sample, send and conversation preferences remain available."}),
+                    None,
+                ));
+            }
             let reader = history.reader()?;
             let request = reader
                 .request(request_id)?
@@ -332,7 +344,7 @@ pub fn query_with_queue(
                     "sticker_request_revision_changed"
                 );
             }
-            let store = StickerStore::new(&config.data_dir)?;
+            let store = StickerStore::for_bot(&config.data_dir, &config.stickers)?;
             let prefs = PreferenceStore::new(&config.data_dir)?;
             let now = chrono::Utc::now().timestamp();
             let explicit = || -> Result<String> {
@@ -378,7 +390,7 @@ pub fn query_with_queue(
             };
             match args.action.as_str() {
                 "taxonomy" => Ok((
-                    json!({"series":store.catalogue()?.series,"styles":super::stickers::STYLE_OPTIONS,"emotions":super::stickers::EMOTION_OPTIONS,"default_series":"default","scope":"current_conversation"}),
+                    json!({"series":store.catalogue()?.series,"styles":super::stickers::STYLE_OPTIONS,"emotions":super::stickers::EMOTION_OPTIONS,"default_series":"default","scope":"current_conversation","catalog_read_only":config.stickers.catalog_read_only}),
                     None,
                 )),
                 "search" => {
@@ -668,7 +680,9 @@ pub fn query_with_queue(
         };
         match result() {
             Ok((mut data, preview_png)) => {
-                data["ok"] = json!(true);
+                if data.get("ok").is_none() {
+                    data["ok"] = json!(true);
+                }
                 StickerToolResult { data, preview_png }
             }
             Err(_) => StickerToolResult {
@@ -692,11 +706,17 @@ pub async fn annotate_pending(
     codex: Arc<AppServerHandle>,
     mut cancel: oneshot::Receiver<()>,
 ) -> Result<bool> {
+    if !config.stickers.enabled
+        || !config.stickers.auto_collect
+        || config.stickers.catalog_read_only
+    {
+        return Ok(false);
+    }
     let mut interrupted = ANNOTATION_INTERRUPT.subscribe();
     let Ok(_permit) = ANNOTATION_SLOT.try_acquire() else {
         return Ok(false);
     };
-    let store = StickerStore::new(&config.data_dir)?;
+    let store = StickerStore::for_bot(&config.data_dir, &config.stickers)?;
     let now = chrono::Utc::now().timestamp();
     let Some(asset) = store.catalogue()?.assets.into_iter().find(|a| {
         a.metadata_status == MetadataStatus::Pending
@@ -933,6 +953,98 @@ mod tests {
     }
     fn classification() -> Value {
         json!({"action":"classify","request_revision":1,"image_ref":"input:1","is_sticker":true,"name":"猫猫招手","summary":"卡通猫开心招手。","styles":["cute","cartoon"],"emotions":["happy"]})
+    }
+    #[test]
+    fn frozen_catalogue_blocks_admin_writes_but_keeps_sending_and_preferences() {
+        let (_dir, mut config, history, _state, input) = fixture(ParticipationMode::All);
+        let (write, write_guard) = query(
+            Arc::new(config.clone()),
+            "scope".into(),
+            "group".into(),
+            false,
+            history.clone(),
+            1,
+            vec![input.clone()],
+            Arc::default(),
+        );
+        let asset = write(&classification().to_string()).data["asset"].clone();
+        assert!(asset["id"].is_string());
+        drop(write_guard);
+        config.stickers.catalog_read_only = true;
+        let store = StickerStore::for_bot(&config.data_dir, &config.stickers).unwrap();
+        let before = serde_json::to_value(store.catalogue().unwrap()).unwrap();
+        let known = known_inputs(&config, "scope", std::slice::from_ref(&input)).unwrap();
+        assert_eq!(known[0]["auto_collect"], false);
+        assert_eq!(known[0]["known_asset"]["id"], asset["id"]);
+        let queue: SendQueue = Arc::default();
+        let (q, _guard) = query_with_queue(
+            Arc::new(config),
+            "scope".into(),
+            "group".into(),
+            false,
+            history,
+            1,
+            vec![input],
+            Arc::default(),
+            queue.clone(),
+        );
+        for action in [
+            "classify",
+            "save",
+            "annotate",
+            "series_create",
+            "move",
+            "remove",
+        ] {
+            let mut args = classification();
+            args["action"] = json!(action);
+            args["id"] = asset["id"].clone();
+            args["revision"] = asset["revision"].clone();
+            args["source_seq"] = json!(1);
+            args["evidence"] = json!("收藏到猫猫系列");
+            args["series_id"] = json!("cats");
+            let rejected = q(&args.to_string());
+            assert_eq!(rejected.data["ok"], false, "{action}");
+            assert_eq!(rejected.data["error"], "sticker_catalog_read_only");
+        }
+        assert_eq!(
+            q(r#"{"action":"taxonomy"}"#).data["catalog_read_only"],
+            true
+        );
+        assert_eq!(
+            q(r#"{"action":"search","query":"猫"}"#).data["assets"][0]["id"],
+            asset["id"]
+        );
+        let preview = q(
+            &json!({"action":"preview","id":asset["id"],"revision":asset["revision"]}).to_string(),
+        );
+        assert!(preview.preview_png.is_some());
+        assert_eq!(
+            q(
+                &json!({"action":"sample","request_revision":1,"candidate_ids":[asset["id"]]})
+                    .to_string()
+            )
+            .data["selected"]["id"],
+            asset["id"]
+        );
+        for operation in ["reaction-1", "reaction-2"] {
+            assert_eq!(q(&json!({"action":"send","request_revision":1,"operation_id":operation,"id":asset["id"],"revision":asset["revision"]}).to_string()).data["status"], "queued");
+        }
+        assert_eq!(queue.lock().unwrap().len(), 2);
+        assert_eq!(q(&json!({"action":"preference","request_revision":1,"source_seq":1,"evidence":"这个表情以后别用","target":{"dimension":"asset","value":asset["id"]},"rule":"avoid"}).to_string()).data["ok"], true);
+        assert!(
+            !store
+                .preference_allows(
+                    "scope",
+                    asset["id"].as_str().unwrap(),
+                    chrono::Utc::now().timestamp()
+                )
+                .unwrap()
+        );
+        assert_eq!(
+            serde_json::to_value(store.catalogue().unwrap()).unwrap(),
+            before
+        );
     }
     #[test]
     fn multiple_deliberate_sends_are_queued_and_retries_are_idempotent() {

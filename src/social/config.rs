@@ -88,6 +88,41 @@ pub struct SocialConfig {
 pub struct InputPolicy {
     /// Opt-in until the same offline fixtures and a separate live evaluation pass.
     pub conditional: bool,
+    /// Group overrides never apply to private conversations, even for the same ID.
+    pub groups: BTreeMap<String, GroupInputPolicy>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GroupInputPolicy {
+    pub conditional: bool,
+}
+
+impl InputPolicy {
+    fn validate(&self) -> Result<()> {
+        ensure!(
+            self.groups.len() <= 64
+                && self.groups.keys().all(|group| {
+                    !group.is_empty()
+                        && group.len() <= 256
+                        && group
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+                }),
+            "invalid_input_policy_groups"
+        );
+        Ok(())
+    }
+
+    /// Resolve on a per-conversation clone before prompt, tool and continuation
+    /// preparation. Keep only its effective value: unrelated group edits must
+    /// not change this conversation's serialized settings or thread key.
+    pub(super) fn resolve_scope(&mut self, private: bool, scope: &str) {
+        if !private && let Some(group) = self.groups.get(scope) {
+            self.conditional = group.conditional;
+        }
+        self.groups.clear();
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -382,6 +417,7 @@ impl SocialConfig {
         self.documents.validate()?;
         self.context_windows.validate()?;
         self.input_budget.validate()?;
+        self.input_policy.validate()?;
         self.batching.validate()?;
         self.traffic.validate()?;
         ensure!(
@@ -499,4 +535,95 @@ fn expand_home(path: &Path, home: &Path) -> PathBuf {
     path.strip_prefix("~")
         .map(|tail| home.join(tail))
         .unwrap_or_else(|_| path.to_path_buf())
+}
+
+#[cfg(test)]
+mod input_policy_tests {
+    use super::*;
+
+    #[test]
+    fn group_overrides_are_optional_strict_and_roundtrip_without_changing_defaults() {
+        let legacy: SocialConfig = toml::from_str("").unwrap();
+        assert!(!legacy.input_policy.conditional);
+        assert!(legacy.input_policy.groups.is_empty());
+        let config: SocialConfig = toml::from_str(
+            "[input_policy]\nconditional = false\n[input_policy.groups.\"test-group\"]\nconditional = true\n",
+        ).unwrap();
+        config.input_policy.validate().unwrap();
+        assert!(!config.input_policy.conditional);
+        assert!(config.input_policy.groups["test-group"].conditional);
+        let roundtrip: SocialConfig = toml::from_str(&toml::to_string(&config).unwrap()).unwrap();
+        assert_eq!(
+            serde_json::to_value(roundtrip.input_policy).unwrap(),
+            serde_json::to_value(config.input_policy).unwrap()
+        );
+        for raw in [
+            "[input_policy.groups.\"test-group\"]",
+            "[input_policy.groups.\"test-group\"]\nconditional = 'true'",
+            "[input_policy.groups.\"test-group\"]\nconditional = true\nextra = false",
+            "[input_policy.private.\"test-person\"]\nconditional = true",
+        ] {
+            assert!(toml::from_str::<SocialConfig>(raw).is_err());
+        }
+    }
+
+    #[test]
+    fn resolution_uses_global_fallback_and_never_private_group_overrides() {
+        for global in [false, true] {
+            let base = InputPolicy {
+                conditional: global,
+                groups: [(
+                    "test-group".into(),
+                    GroupInputPolicy {
+                        conditional: !global,
+                    },
+                )]
+                .into(),
+            };
+            for (private, scope, expected) in [
+                (false, "test-group", !global),
+                (false, "other-group", global),
+                (true, "test-group", global),
+                (true, "test-person", global),
+            ] {
+                let mut effective = base.clone();
+                effective.resolve_scope(private, scope);
+                assert_eq!(effective.conditional, expected);
+                assert!(effective.groups.is_empty());
+                effective.resolve_scope(private, scope);
+                assert_eq!(effective.conditional, expected);
+            }
+            assert_eq!(base.conditional, global);
+            assert_eq!(base.groups.len(), 1);
+        }
+    }
+
+    #[test]
+    fn group_override_identifiers_and_count_are_bounded() {
+        for group in [
+            "".to_owned(),
+            "group:test".into(),
+            "../test".into(),
+            "群".into(),
+            "a".repeat(257),
+        ] {
+            let policy = InputPolicy {
+                groups: [(group, GroupInputPolicy { conditional: true })].into(),
+                ..Default::default()
+            };
+            assert!(policy.validate().is_err());
+        }
+        let mut policy = InputPolicy {
+            groups: (0..64)
+                .map(|i| (format!("group-{i}"), GroupInputPolicy { conditional: true }))
+                .collect(),
+            ..Default::default()
+        };
+        assert!(policy.validate().is_ok());
+        policy.groups.insert(
+            "one-too-many".into(),
+            GroupInputPolicy { conditional: false },
+        );
+        assert!(policy.validate().is_err());
+    }
 }
