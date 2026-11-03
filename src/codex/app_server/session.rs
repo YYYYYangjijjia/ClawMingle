@@ -1884,7 +1884,7 @@ while IFS= read -r next; do :; done
             .unwrap()
             .unwrap();
         assert_eq!(acknowledged.await.unwrap(), accepted);
-        let observed = observed.lock().unwrap();
+        let observed = observed.lock().unwrap().clone();
         assert_eq!(observed.len(), usize::from(accepted));
         if accepted {
             assert_eq!(
@@ -1896,7 +1896,6 @@ while IFS= read -r next; do :; done
                 )
             );
         }
-        drop(observed);
         if accepted && !produces_final {
             assert!(matches!(result, TurnOutcome::Completed));
             assert!(runner.steer_consumed);
