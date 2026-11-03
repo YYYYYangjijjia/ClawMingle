@@ -65,6 +65,10 @@ tool_output_tokens = 4000
 [input_policy]
 conditional = false
 
+# 可单独启用已登记群；未覆盖的群与私聊仍用上面的全局值。
+# [input_policy.groups."YOUR_GROUP_OPENID"]
+# conditional = true
+
 [jev]
 model = "jev-1.14.0"
 credentials_file = "~/.config/clawmingle/jev.env"

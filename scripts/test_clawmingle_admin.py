@@ -873,6 +873,28 @@ class ProtectedFileTests(AdminFixture):
 
 
 class TransactionTests(AdminFixture):
+    def test_unrelated_settings_saves_preserve_group_input_policy_and_rollback(self):
+        policy = {'conditional': False, 'groups': {
+            'test-group': {'conditional': True},
+            'another-group': {'conditional': False},
+        }}
+        self.config['input_policy'] = policy
+        self.write(self.config_path, admin.toml_dump(self.config))
+        for body in [
+            {'section': 'general', 'mode': 'mode-3'},
+            self.behavior_body(),
+            {'section': 'persona', 'soul': 'Unchanged scoped rollout.', 'web_search': 'disabled'},
+        ]:
+            with self.subTest(section=body['section']):
+                self.manager.update_config(body)
+                self.assertEqual(tomllib.loads(self.config_path.read_text())['input_policy'], policy)
+        before = self.config_path.read_bytes()
+        self.validation_fails = True
+        with self.assertRaises(admin.AdminError):
+            self.manager.update_config({'section': 'general', 'mode': 'mode-2'})
+        self.assertEqual(self.config_path.read_bytes(), before)
+        self.assertTrue(self.running)
+
     def test_success_stops_validates_and_restores_the_previously_running_service(self):
         self.manager.update_config({'section': 'general', 'mode': 'mode-3'})
         self.assertEqual(tomllib.loads(self.config_path.read_text())['mode'], 'mode-3')

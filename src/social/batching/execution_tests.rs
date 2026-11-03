@@ -10,7 +10,13 @@ fn members() -> Vec<Member> {
 #[test]
 fn conditional_batch_keeps_defer_contract_and_rules_for_every_member() {
     let (_dir, mut config, history, mut state) = crate::social::batching::tests::fixture();
-    config.input_policy.conditional = true;
+    config.input_policy.groups.insert(
+        history.conversation_id().into(),
+        crate::social::config::GroupInputPolicy { conditional: true },
+    );
+    crate::social::prompt_features::apply_scope(&mut config, false, history.conversation_id());
+    assert!(config.input_policy.conditional);
+    assert!(config.input_policy.groups.is_empty());
     let plain = Batch::prepare(&state, members(), &config, &history, false)
         .unwrap()
         .unwrap();

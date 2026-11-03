@@ -314,7 +314,12 @@ mod tests {
             data_dir: dir.path().into(),
             ..Default::default()
         };
-        config.input_policy.conditional = conditional;
+        if conditional {
+            config.input_policy.groups.insert(
+                "test-scope".into(),
+                super::super::config::GroupInputPolicy { conditional: true },
+            );
+        }
         let mut state = GroupState::default();
         add(
             &mut state,
@@ -327,6 +332,11 @@ mod tests {
         super::super::prompt_features::apply_scope(&mut effective, false, "test-scope");
         let (bridge, mut rx) = Steering::new(&effective, &[]).unwrap();
         let mut bridge = bridge.with_context(1);
+        // An unrelated group's rollout change cannot invalidate this active turn.
+        config.input_policy.groups.insert(
+            "unrelated-scope".into(),
+            super::super::config::GroupInputPolicy { conditional: true },
+        );
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         let history = History::new(dir.path(), "test-scope").unwrap();
         let (tx, mut cancel_rx) = oneshot::channel();
