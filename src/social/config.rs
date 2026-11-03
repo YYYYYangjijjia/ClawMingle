@@ -57,6 +57,9 @@ pub struct SocialConfig {
     pub persona_library: super::persona_styles::Library,
     #[serde(skip)]
     pub persona_snapshot: Option<crate::model::social::PersonaSnapshot>,
+    /// Missing scoped style blocks only model generation; controls remain usable.
+    #[serde(skip)]
+    pub persona_unavailable: bool,
     /// Resolved from IDENTITY.md, never a second inline configuration source.
     #[serde(skip)]
     pub identity: String,
@@ -137,6 +140,7 @@ impl Default for SocialConfig {
             persona_styles: Default::default(),
             persona_library: Default::default(),
             persona_snapshot: None,
+            persona_unavailable: false,
             identity: String::new(),
             conversation_name: None,
             group_profile: None,
@@ -302,8 +306,16 @@ impl SocialConfig {
     }
     pub fn load(path: &Path) -> Result<Self> {
         let raw = private_read(path)?;
-        let mut config: Self =
+        let parsed: toml::Value =
             toml::from_str(&raw).map_err(|_| anyhow::anyhow!("social_config_invalid"))?;
+        let default_tools = parsed.get("enabled_tools").is_none();
+        let mut config: Self = parsed
+            .try_into()
+            .map_err(|_| anyhow::anyhow!("social_config_invalid"))?;
+        // Opt-in defaults never broaden an explicitly supplied tool selection.
+        if default_tools && config.persona_styles.enabled {
+            config.enabled_tools.push("persona_manage".into());
+        }
         let home = std::env::var_os("HOME")
             .map(PathBuf::from)
             .ok_or_else(|| anyhow::anyhow!("home_unavailable"))?;

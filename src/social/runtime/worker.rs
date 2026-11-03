@@ -25,6 +25,13 @@ pub(super) async fn group_worker(
     let tasks = crate::social::tasks::TaskStore::new(&config, target.private(), target.id())?;
     tasks.recover(chrono::Utc::now().timestamp_millis())?;
     let mut state = store.load()?;
+    if !crate::social::persona_styles::references_available(
+        &config,
+        &state,
+        chrono::Utc::now().timestamp_millis(),
+    ) {
+        println!("会话人格引用缺失；保留原设置，仍可使用 /persona reset 恢复。");
+    }
     state.recover();
     store.save(&state)?;
     archive_task_outputs(&tasks, &store, &mut state)?;
@@ -361,6 +368,10 @@ pub(super) async fn group_worker(
                                 let mut effective=effective_config_for_scope(&config,&state,None,target.private())?;
                                 // A scheduled task cannot recursively create more schedules.
                                 effective.enabled_tools.retain(|name|!matches!(name.as_str(),"tasks_manage"|"memory_manage"|"persona_manage"|"identity_manage"|"group_profile_manage"|"task_update"|"sticker_lookup"|"sticker_manage"));
+                                if effective.persona_unavailable {
+                                    tasks.complete(run.id,Err(crate::social::persona_styles::Unavailable.into()),now)?;
+                                    continue;
+                                }
                                 let prompt=scheduled_task_prompt(&effective,&job.content)?;
                                 let request=execution_request(&GroupState::default(),prompt,&effective)?;
                                 let skill_packages=crate::social::skill_package::selected(&effective)?;
@@ -562,8 +573,13 @@ pub(super) async fn group_worker(
                         }
                         let Some(model_permit)=codex.try_social_admission() else {continue;};
                         while let Ok((id,revision,update,receipt))=updates_rx.try_recv() {apply_context_candidate(&mut state,id,revision,&update,receipt);apply_execution_update(&mut state,id,revision,update);}
-                        crate::social::persona_styles::capture_request(&mut state,&store,&config,id,chrono::Utc::now().timestamp_millis())?;
                         let revision=state.begin_generation(id)?;
+                        if let Err(error)=crate::social::persona_styles::capture_request(&mut state,&store,&config,id,chrono::Utc::now().timestamp_millis()) {
+                            if !error.is::<crate::social::persona_styles::Unavailable>() {return Err(error);}
+                            state.fail_generation_with_notice(id,revision,"persona_unavailable",crate::social::persona_styles::UNAVAILABLE_NOTICE)?;
+                            store.save(&state)?;
+                            continue;
+                        }
                         pacing.started(origin.elapsed().as_millis() as i64);
                         generation_mentions=crate::social::mentions::members(&state);
                         crate::social::task_feedback::started(state.requests.get_mut(&id).expect("request retained"),chrono::Utc::now().timestamp_millis());

@@ -532,6 +532,10 @@ impl TaskStore {
                     run.output = Some(text);
                     run.status = Status::Ready;
                 }
+                Err(error) if error.is::<super::persona_styles::Unavailable>() => {
+                    run.status = Status::Failed;
+                    run.error = Some("persona_unavailable_use_persona_reset".into());
+                }
                 _ => {
                     run.status = Status::Failed;
                     run.error = Some("task_execution_failed_or_output_invalid".into());
@@ -1243,6 +1247,34 @@ mod tests {
             0,
         )
     }
+    #[test]
+    fn missing_persona_fails_one_scheduled_run_with_recovery_hint() {
+        let (_dir, config, store) = fixture();
+        assert_eq!(create(&store, "agent")["ok"], true);
+        let now = 1_900_000_000_000;
+        let (_, run) = store.claim(&config, now).unwrap().unwrap();
+        store
+            .complete(
+                run.id,
+                Err(super::super::persona_styles::Unavailable.into()),
+                now + 1,
+            )
+            .unwrap();
+        store
+            .access(false, |state| {
+                let failed = &state.runs[&run.id];
+                assert_eq!(failed.status, Status::Failed);
+                assert_eq!(
+                    failed.error.as_deref(),
+                    Some("persona_unavailable_use_persona_reset")
+                );
+                assert!(failed.output.is_none());
+                Ok(())
+            })
+            .unwrap();
+        assert!(store.take_delivery(&config, now + 2).unwrap().is_none());
+    }
+
     #[test]
     fn admission_defers_unstarted_occurrence_without_losing_it_or_replaying_success() {
         let (_dir, config, store) = fixture();

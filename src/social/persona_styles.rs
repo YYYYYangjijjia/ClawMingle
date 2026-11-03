@@ -262,18 +262,12 @@ pub(super) fn load(config: &mut SocialConfig) -> Result<()> {
         );
         config.persona_library =
             Library::load(&config.data_dir, &config.persona_styles.default_style_id)?;
-        if !config
-            .enabled_tools
-            .iter()
-            .any(|name| name == "persona_manage")
-        {
-            config.enabled_tools.push("persona_manage".into());
-        }
     }
     Ok(())
 }
 
 pub(super) fn instructions(config: &SocialConfig) -> Result<String> {
+    ensure_available(config)?;
     if let Some(snapshot) = &config.persona_snapshot {
         ensure!(
             snapshot.schema_version == 1 && !snapshot.rendered.is_empty(),
@@ -322,6 +316,7 @@ pub(super) fn apply_snapshot(
     request_id: Option<u64>,
     now: i64,
 ) -> Result<()> {
+    config.persona_unavailable = false;
     if !config.persona_styles.enabled {
         return Ok(());
     }
@@ -339,9 +334,13 @@ pub(super) fn apply_snapshot(
         return Ok(());
     }
     let style_id = selected_id(config, state, now).to_owned();
-    let style_name = config.persona_library.resolve(&style_id)?.name.clone();
     config.persona_snapshot = None;
-    let rendered = render(config, config.persona_library.resolve(&style_id)?)?;
+    let Ok(style) = config.persona_library.resolve(&style_id) else {
+        config.persona_unavailable = true;
+        return Ok(());
+    };
+    let style_name = style.name.clone();
+    let rendered = render(config, style)?;
     if let Some(profile) = &config.group_profile {
         ensure!(
             profile.fields.style.trim().is_empty(),
@@ -369,6 +368,43 @@ pub(super) fn apply_snapshot(
     Ok(())
 }
 
+#[derive(Debug)]
+pub(super) struct Unavailable;
+
+impl std::fmt::Display for Unavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("persona_style_reference_unavailable")
+    }
+}
+impl std::error::Error for Unavailable {}
+
+pub(super) const UNAVAILABLE_NOTICE: &str = "本会话引用的性格模式已不可用，未开始生成回答。请已登记成员用 /persona 查看状态，再用 /persona reset 恢复默认，或请管理员恢复原模式文件后重新提交请求。";
+
+fn ensure_available(config: &SocialConfig) -> Result<()> {
+    if config.persona_unavailable {
+        return Err(Unavailable.into());
+    }
+    Ok(())
+}
+
+/// Check the conversation as it is loaded; report without mutating its selection.
+pub(super) fn references_available(
+    config: &SocialConfig,
+    state: &crate::model::social::GroupState,
+    now: i64,
+) -> bool {
+    !config.persona_styles.enabled
+        || (config
+            .persona_library
+            .resolve(selected_id(config, state, now))
+            .is_ok()
+            && state
+                .persona
+                .as_ref()
+                .and_then(|p| p.default_style_id.as_deref())
+                .is_none_or(|id| config.persona_library.resolve(id).is_ok()))
+}
+
 pub(super) fn capture_request(
     state: &mut crate::model::social::GroupState,
     store: &super::store::Store,
@@ -389,6 +425,7 @@ pub(super) fn capture_request(
     effective.conversation_name = state.identity.as_ref().and_then(|i| i.display_name.clone());
     effective.group_profile = state.group_profile.clone();
     apply_snapshot(&mut effective, state, Some(id), now)?;
+    ensure_available(&effective)?;
     let mut candidate = state.clone();
     candidate
         .requests
@@ -464,6 +501,77 @@ pub(super) mod tests {
             super::super::capabilities::instructions(&legacy)
                 .unwrap()
                 .contains("原样保留的旧人格")
+        );
+    }
+
+    #[test]
+    fn explicit_tools_are_preserved_and_opt_in_defaults_are_added_only_by_config_load() {
+        let (root, mut config) = fixture();
+        config.enabled_tools.clear();
+        load(&mut config).unwrap();
+        assert!(config.enabled_tools.is_empty());
+        write(&root.path().join("persona/SOUL.md"), "旧文件人格");
+        let path = root.path().join("test-config.toml");
+        for (enabled, tools, expected) in [
+            (true, "", true),
+            (true, "enabled_tools=[]\n", false),
+            (true, "enabled_tools=['time_now']\n", false),
+            (true, "enabled_tools=['persona_manage']\n", true),
+            (false, "", false),
+            (false, "enabled_tools=[]\n", false),
+        ] {
+            write(
+                &path,
+                &format!(
+                    "data_dir={:?}\nallowed_groups=['group-a']\npersona_files=true\n{tools}[persona_styles]\nenabled={enabled}\ndefault_style_id='calm'\n",
+                    root.path().to_str().unwrap()
+                ),
+            );
+            let config = SocialConfig::load(&path).unwrap();
+            assert_eq!(
+                config
+                    .enabled_tools
+                    .iter()
+                    .any(|name| name == "persona_manage"),
+                expected,
+                "enabled={enabled}, tools={tools}"
+            );
+            if tools == "enabled_tools=[]\n" {
+                assert!(config.enabled_tools.is_empty());
+            }
+            if tools == "enabled_tools=['time_now']\n" {
+                assert_eq!(config.enabled_tools, vec!["time_now"]);
+            }
+            if !enabled {
+                assert!(
+                    super::super::capabilities::instructions(&config)
+                        .unwrap()
+                        .contains("旧文件人格")
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn empty_sticker_preferences_are_valid_and_do_not_disable_stickers() {
+        let (root, mut config) = fixture();
+        let path = root.path().join("persona/styles/calm.md");
+        let raw = fs::read_to_string(&path)
+            .unwrap()
+            .replace("sticker_styles=['cute']", "sticker_styles=[]");
+        write(&path, &raw);
+        load(&mut config).unwrap();
+        assert!(
+            config.persona_library.styles["calm"]
+                .sticker_styles
+                .is_empty()
+        );
+        assert!(config.stickers.enabled && config.stickers.automatic);
+        assert!(
+            config
+                .enabled_tools
+                .iter()
+                .any(|name| name == "sticker_lookup")
         );
     }
 
