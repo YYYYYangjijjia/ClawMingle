@@ -102,6 +102,35 @@ def same_items(left, right):
     return isinstance(left, list) and [normalized_item(item) for item in left] == [normalized_item(item) for item in right]
 
 
+def display_width(value):
+    # Keep the panel projection within QQ's display-width budget, not UTF-16 length.
+    return sum(1 if char.isascii() else 2 for char in value)
+
+
+def panel_catalog(catalog):
+    if not isinstance(catalog, list) or not 1 <= len(catalog) <= 20:
+        raise ProbeError("命令目录无效。")
+    projected = []
+    for item in catalog:
+        if (not isinstance(item, dict)
+                or not re.fullmatch(r"/[a-z][a-z-]{0,12}", item.get("name", ""))
+                or display_width(item["name"]) > 14
+                or item.get("type") != "command"
+                or not isinstance(item.get("desc"), str)
+                or not item["desc"].strip()):
+            raise ProbeError("命令目录字段无效。")
+        value = dict(item)
+        if display_width(value['desc']) > 30:
+            prefix = ''
+            for char in value['desc']:
+                if display_width(prefix + char + '…') > 30:
+                    break
+                prefix += char
+            value['desc'] = prefix + '…'
+        projected.append(value)
+    return projected
+
+
 def prepare_panel(existing, catalog):
     names = {normalized_item(item)["name"] for item in catalog}
     extras = [item for item in existing.get("items", []) if normalized_item(item).get("name") not in names]
@@ -164,12 +193,7 @@ def main():
         if not groups or len(groups) > 20:
             raise ProbeError("先登记测试群后再发布面板。")
         result = subprocess.run([str(args.binary), "commands"], capture_output=True, timeout=10, check=True)
-        catalog = json.loads(result.stdout)
-        if not isinstance(catalog, list) or not 1 <= len(catalog) <= 20:
-            raise ProbeError("命令目录无效。")
-        for item in catalog:
-            if not isinstance(item, dict) or not re.fullmatch(r"/[a-z][a-z-]{0,12}", item.get("name", "")) or item.get("type") != "command" or not isinstance(item.get("desc"), str) or len(item["desc"].encode("utf-16-le")) // 2 > 30:
-                raise ProbeError("命令目录字段无效。")
+        catalog = panel_catalog(json.loads(result.stdout))
         credentials_path = Path(config.get("qq_credentials_file", "~/.config/clawmingle/qq.env")).expanduser()
         credentials = load_credentials(credentials_path)
         from qq_smoke import http_json

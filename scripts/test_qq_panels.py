@@ -13,6 +13,25 @@ CATALOG = [{"type": "command", "name": "/help", "desc": "查看帮助", "only_ad
 
 
 class PanelTests(unittest.TestCase):
+    def test_description_projection_uses_display_width_without_mutating_source(self):
+        original = [dict(CATALOG[0], desc="当前对话定时提醒、Agent任务、主动推送与运行状态")]
+        projected = panels.panel_catalog(original)
+        self.assertLessEqual(panels.display_width(projected[0]['desc']), 30)
+        self.assertTrue(projected[0]['desc'].endswith('…'))
+        self.assertEqual(original[0]['desc'], "当前对话定时提醒、Agent任务、主动推送与运行状态")
+        self.assertEqual(projected[0]['name'], original[0]['name'])
+
+    def test_description_exact_width_and_ascii_are_preserved(self):
+        for text in ['字' * 15, 'a' * 30, 'abc' + '字' * 13]:
+            catalog = [dict(CATALOG[0], desc=text)]
+            self.assertEqual(panels.panel_catalog(catalog), catalog)
+        self.assertEqual(panels.display_width('ab中'), 4)
+
+    def test_invalid_panel_catalog_is_rejected_before_writing(self):
+        for catalog in [[], CATALOG * 21, [dict(CATALOG[0], desc='')], [dict(CATALOG[0], name='/bad name')]]:
+            with self.assertRaises(panels.ProbeError):
+                panels.panel_catalog(catalog)
+
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
