@@ -825,7 +825,7 @@ class Manager:
             'integrations': self.integrations_public(),
             'documents': self.documents_public(),
             'connections': {name: self.integration_connection(name) for name in ('tinyfish', 'tikhub')},
-            'enabled_tools': self.config.get('enabled_tools', TOOLS),
+            'enabled_tools': self.config.get('enabled_tools', TOOLS + (['persona_manage'] if behavior['persona'].get('styles_enabled', False) else [])),
             'provider': {'id': 'openai' if provider_id == 'openai' else 'custom',
                          'base_url': provider_detail.get('base_url', ''), 'configured': bool(environment),
                          'model': codex.get('model', 'gpt-6.1-sol'), 'reasoning_effort': codex.get('reasoning_effort', 'high')}},
@@ -970,20 +970,24 @@ class Manager:
                 cfg.setdefault('stickers', {}).update({key: body[key] for key in STICKER_DEFAULTS})
             elif section == 'persona':
                 require(set(body) <= {'section', 'identity', 'soul', 'web_search', 'enabled_tools'})
-                require(isinstance(body.get('soul'), str) and len(body['soul']) <= 8000)
+                styles_enabled = cfg.get('persona_styles', {}).get('enabled', False)
+                require(isinstance(body.get('soul'), str) and (styles_enabled or len(body['soul']) <= 8000))
                 require(body.get('web_search') in {'live', 'cached', 'disabled'})
+                soul_file = 'SOUL_CORE.md' if styles_enabled else 'SOUL.md'
+                if styles_enabled:
+                    require(len(body['soul'].encode()) <= 16384, '人格核心内容超过 16 KiB 限制。')
                 if 'identity' in body or cfg.get('persona_files', False):
                     directory = self.data / 'persona'
                     directory.mkdir(mode=0o700, exist_ok=True)
                     require(not directory.is_symlink()
-                            and not any((directory / name).is_symlink() for name in ('IDENTITY.md', 'SOUL.md')),
+                            and not any((directory / name).is_symlink() for name in ('IDENTITY.md', soul_file)),
                             '身份与人格文件及目录不能是链接。')
                     identity = body.get('identity') if 'identity' in body else private_read(directory / 'IDENTITY.md', 8000).decode()
                     require(isinstance(identity, str) and 1 <= len(identity) <= 2000
                             and identity.strip() and '\0' not in identity, 'Identity 须为 1–2000 字的身份说明，不能留空。')
                     require(body['soul'].strip() and '\0' not in body['soul'], 'Soul 不能为空。请保留或填写人格说明。')
                     save(directory / 'IDENTITY.md', identity)
-                    save(directory / 'SOUL.md', body['soul'])
+                    save(directory / soul_file, body['soul'])
                     cfg['persona_files'] = True
                     cfg.pop('soul', None)
                 else:
@@ -992,9 +996,13 @@ class Manager:
                 runtime['web_search'] = body['web_search']
                 if 'enabled_tools' in body:
                     selected = body['enabled_tools']
-                    require(isinstance(selected, list) and len(selected) <= len(TOOLS)
-                            and all(isinstance(tool, str) and tool in TOOLS for tool in selected)
+                    allowed = TOOLS + (['persona_manage'] if styles_enabled else [])
+                    require(isinstance(selected, list) and len(selected) <= len(allowed)
+                            and all(isinstance(tool, str) and tool in allowed for tool in selected)
                             and len(set(selected)) == len(selected), '工具列表不正确。')
+                    # The persona tool has no editor here; preserve its configured selection.
+                    if styles_enabled and 'persona_manage' in cfg.get('enabled_tools', allowed) and 'persona_manage' not in selected:
+                        selected = selected + ['persona_manage']
                     cfg['enabled_tools'] = selected
                 save(self.runtime / 'config.toml', toml_dump(runtime))
             elif section == 'skill':
@@ -1046,8 +1054,12 @@ class Manager:
                 selections.extend(list(dict.fromkeys(cfg.get('enabled_skills', []) + d['state'].get('enabled_skills', [])))
                                   for private in (False, True) for _, d in self.documents(private))
                 if cfg.get('persona_files', False):
+                    styles_enabled = cfg.get('persona_styles', {}).get('enabled', False)
+                    soul_file, soul_limit = ('SOUL_CORE.md', 16384) if styles_enabled else ('SOUL.md', 32000)
                     persona_size = sum(len(private_read(self.data / 'persona' / name, limit))
-                                       for name, limit in [('IDENTITY.md', 8000), ('SOUL.md', 32000)])
+                                       for name, limit in [('IDENTITY.md', 8000), (soul_file, soul_limit)])
+                    if styles_enabled:
+                        persona_size += self.behavior_settings()['persona']['max_style_bytes']
                 else:
                     soul = cfg.get('soul', '')
                     if not soul.strip():
@@ -1106,6 +1118,8 @@ class Manager:
                 state = stored['state']
                 if action in {'profile', 'profile_reset'}:
                     require(subject in groups, '此群尚未绑定。')
+                    require(not cfg.get('persona_styles', {}).get('enabled', False) or not fields['style'],
+                            '已启用分层人格：互动风格须留空，请在会话中使用 /persona 切换表达模式。')
                     previous = state.get('group_profile') or {}
                     require(previous.get('revision', 0) == int(expected), '群档案已被修改；请重新读取后再保存，当前草稿尚未保存。', 409)
                     state['group_profile'] = {'fields': fields, 'revision': int(expected) + 1,

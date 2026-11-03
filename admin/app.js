@@ -306,8 +306,11 @@
     if (persona.dataset.dirty !== "true") {
       setField(persona, "identity", config.persona?.identity || "");
       setField(persona, "soul", config.soul || state.behavior?.soul?.effective || "");
+      persona.elements.soul.maxLength = config.persona?.styles_enabled ? 16384 : 8000;
       text("#identity-source-hint", config.persona?.files_enabled ? "当前读取 IDENTITY.md：名字、身份与角色。所有群聊和私聊共用。" : "当前身份仍包含在旧 Soul 中。确认名字与角色后保存，会建立独立的 IDENTITY.md。");
-      text("#soul-source-hint", config.persona?.files_enabled ? "当前读取 SOUL.md：性格、价值取向和交流习惯。与身份分别保存，不能为空。" : "当前显示旧配置或默认人格。保存后迁入 SOUL.md；请保留已有性格内容，可将名字与角色移到上方。");
+      text("#soul-source-hint", config.persona?.styles_enabled
+        ? `当前读取 SOUL_CORE.md：所有表达模式共用的人格核心，保存不会修改旧 SOUL.md。表达模式目录仅供查看，不在此编辑；可用模式：${(config.persona.styles || []).map(style => style.name).join("、")}。`
+        : config.persona?.files_enabled ? "当前读取 SOUL.md：性格、价值取向和交流习惯。与身份分别保存，不能为空。" : "当前显示旧配置或默认人格。保存后迁入 SOUL.md；请保留已有性格内容，可将名字与角色移到上方。");
       setField(persona, "web_search", config.web_search || "disabled");
       for (const tool of toolNames) setField(persona, `tool_${tool}`, (config.enabled_tools || toolNames).includes(tool));
     }
@@ -503,15 +506,23 @@
   }
   function groupProfileForm(item) {
     const form = element("form", "group-profile-form");
+    const stylesEnabled = state?.config?.persona?.styles_enabled;
     form.dataset.dirty = "false";
-    form.append(element("h3", "", "本群档案"), element("p", "muted", "只影响这个群的相处方式，优先于全局人设中的对应默认项；留空沿用全局。每项最多 600 字，合计 2000 字。支持 Markdown。"));
+    form.append(element("h3", "", "本群档案"), element("p", "muted", stylesEnabled
+      ? "本群用途、角色与边界受共享人格核心约束；表达方式由当前模式决定。每项最多 600 字，合计 2000 字。支持 Markdown。"
+      : "只影响这个群的相处方式，优先于全局人设中的对应默认项；留空沿用全局。每项最多 600 字，合计 2000 字。支持 Markdown。"));
     const fields = {}, labels = {purpose: "群用途与背景", role: "AI 在群里的角色", style: "互动风格", boundaries: "相处边界"};
     const grid = element("div", "form-grid");
     for (const [key, label] of Object.entries(labels)) {
       const field = element("label", "field"), input = element("textarea");
       input.name = key; input.rows = 5; input.maxLength = 1200;
       input.value = item.group_profile?.fields?.[key] || "";
-      field.append(element("span", "", label), input); grid.append(field); fields[key] = input;
+      field.append(element("span", "", label), input);
+      if (stylesEnabled && key === "style") {
+        input.disabled = !input.value.trim();
+        field.append(element("span", "hint", "已使用分层人格，请在会话中用 /persona 切换表达模式；已有旧风格仅支持清空。"));
+      }
+      grid.append(field); fields[key] = input;
     }
     const footer = element("div", "form-footer"), status = element("span", "", `版本 ${item.group_profile?.revision || "0"} · 重置聊天上下文会保留档案`);
     const save = element("button", "button primary compact", "保存群档案"); save.type = "submit"; save.dataset.write = "";
@@ -531,6 +542,7 @@
     }));
     form.addEventListener("input", () => { form.dataset.dirty = "true"; });
     form.addEventListener("submit", event => { event.preventDefault(); perform(save, async () => {
+      if (stylesEnabled && fields.style.value.trim()) throw new Error("已启用分层人格，请先清空旧互动风格，再使用 /persona 切换表达模式。");
       const lengths = Object.values(fields).map(input => [...input.value.trim()].length);
       if (lengths.some(n => n > 600) || lengths.reduce((a, b) => a + b, 0) > 2000) throw new Error("每项最多 600 字，合计最多 2000 字。");
       await submit("profile");
@@ -1460,7 +1472,11 @@
     renderBehavior(state.behavior.defaults);
     $("#behavior-form").dataset.dirty = "true";
   });
-  saveForm("#persona-form", data => ({ section: "persona", identity: data.identity, soul: data.soul, web_search: data.web_search, enabled_tools: toolNames.filter(tool => $("#persona-form").elements.namedItem(`tool_${tool}`).checked) }));
+  saveForm("#persona-form", data => {
+    const enabled = toolNames.filter(tool => $("#persona-form").elements.namedItem(`tool_${tool}`).checked);
+    if (state?.config?.persona?.styles_enabled && state.config.enabled_tools.includes("persona_manage")) enabled.push("persona_manage");
+    return {section: "persona", identity: data.identity, soul: data.soul, web_search: data.web_search, enabled_tools: enabled};
+  });
   $("#interactions-form").elements.feedback_mode.addEventListener("change", event => {
     const form = $("#interactions-form");
     const presets = {quiet: {heartbeat_interval_seconds: 0}, standard: {progress_interval_seconds: 45, heartbeat_interval_seconds: 90}, detailed: {progress_interval_seconds: 20, heartbeat_interval_seconds: 60}};

@@ -83,6 +83,8 @@ class AdminFixture(unittest.TestCase):
         self.actions = []
         self.validation_fails = False
         self.models_probe = None
+        self.persona_styles = []
+        self.max_style_bytes = 0
         self.stack.enter_context(mock.patch.object(self.manager, 'run', side_effect=self.simulate_run))
 
     def directory(self, relative):
@@ -133,14 +135,18 @@ class AdminFixture(unittest.TestCase):
             configured_soul = config.get('soul', '')
             default_soul = '统一人格默认测试文案'
             files = config.get('persona_files', False)
+            styles = config.get('persona_styles', {}).get('enabled', False)
             identity = ''
             if files:
-                configured_soul = admin.private_read(self.data / 'persona/SOUL.md', 32000).decode()
+                filename, limit = ('SOUL_CORE.md', 16384) if styles else ('SOUL.md', 32000)
+                configured_soul = admin.private_read(self.data / 'persona' / filename, limit).decode()
                 identity = admin.private_read(self.data / 'persona/IDENTITY.md', 8000).decode()
             return json.dumps({'current': config.get('behavior', self.behavior_fixture()), 'defaults': self.behavior_fixture(),
-                               'persona': {'files_enabled': files, 'identity': identity,
+                               'persona': {'files_enabled': files, 'styles_enabled': styles, 'identity': identity,
+                                           'styles': self.persona_styles if styles else [],
+                                           'max_style_bytes': self.max_style_bytes if styles else 0,
                                            'identity_source': 'persona/IDENTITY.md' if files else 'legacy_soul',
-                                           'soul_source': 'persona/SOUL.md' if files else 'social.toml:soul'},
+                                           'soul_source': 'persona/SOUL_CORE.md' if styles else 'persona/SOUL.md' if files else 'social.toml:soul'},
                                'soul': {'default': default_soul, 'effective': configured_soul if configured_soul.strip() else default_soul,
                                         'uses_default': not files and (not configured_soul.strip() or configured_soul == default_soul)},
                                'context_windows': config.get('context_windows', self.behavior_body()['context_windows']),
@@ -1794,6 +1800,150 @@ class PersonaFilesTests(AdminFixture):
         self.assertFalse((self.data / 'persona/SOUL.md').exists())
 
 
+class LayeredPersonaTests(AdminFixture):
+    fixture_skill = SkillBudgetTests.fixture_skill
+    select_global = SkillBudgetTests.select_global
+    scoped_skills = SkillBudgetTests.scoped_skills
+    body = PersonaFilesTests.body
+
+    def setUp(self):
+        super().setUp()
+        self.directory('state/persona/styles')
+        self.identity = self.data / 'persona/IDENTITY.md'
+        self.core = self.data / 'persona/SOUL_CORE.md'
+        self.legacy_soul = self.data / 'persona/SOUL.md'
+        self.write(self.identity, '你叫星河，是 AI 群友。')
+        self.write(self.core, '共同核心：坦率，认真回答实际问题。')
+        self.write(self.legacy_soul, '旧人格保留，仅供回滚。')
+        self.persona_styles = [{'id': name, 'name': name, 'summary': '只读模式说明'}
+                               for name in ('calm', 'bright')]
+        for style in self.persona_styles:
+            self.write(self.data / 'persona/styles' / (style['id'] + '.md'), '只读模式文件')
+        # The binary supplies the rendered maximum; Python does not parse styles.
+        self.max_style_bytes = 15000
+        self.config.update(persona_files=True, persona_styles={'enabled': True, 'default_style_id': 'calm'})
+        self.write(self.config_path, admin.toml_dump(self.config))
+        self.manager.load()
+
+    def test_state_and_save_use_core_preserve_legacy_styles_and_private_modes(self):
+        state = self.manager.state()['config']
+        self.assertEqual(state['soul'], self.core.read_text())
+        self.assertFalse(state['soul_uses_default'])
+        self.assertEqual(state['persona']['soul_source'], 'persona/SOUL_CORE.md')
+        self.assertTrue(state['persona']['styles_enabled'])
+        self.assertEqual(state['persona']['styles'], self.persona_styles)
+        protected = [self.legacy_soul, *(self.data / 'persona/styles').glob('*.md')]
+        before = {path: path.read_bytes() for path in protected}
+        original = tomllib.loads(self.config_path.read_text())
+        self.manager.update_config(self.body(identity='新名字，AI 群友。', soul='新的共同核心。'))
+        self.assertEqual(self.identity.read_text(), '新名字，AI 群友。')
+        self.assertEqual(self.core.read_text(), '新的共同核心。')
+        self.assertEqual(tomllib.loads(self.config_path.read_text()), original)
+        for path, content in before.items():
+            self.assertEqual(path.read_bytes(), content)
+        for path in (self.identity, self.core):
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+
+    def test_old_client_updates_core_without_identity_or_legacy_soul_file(self):
+        self.legacy_soul.unlink()
+        before = self.identity.read_bytes()
+        self.manager.update_config({'section': 'persona', 'soul': '新共同核心', 'web_search': 'live'})
+        self.assertEqual(self.identity.read_bytes(), before)
+        self.assertEqual(self.core.read_text(), '新共同核心')
+        self.assertFalse(self.legacy_soul.exists())
+
+    def test_core_uses_rust_byte_limit_instead_of_legacy_character_limit(self):
+        core = 'x' * 16384
+        self.manager.update_config(self.body(soul=core))
+        self.assertEqual(self.core.read_text(), core)
+        with self.assertRaises(admin.AdminError):
+            self.manager.update_config(self.body(soul=core + 'x'))
+        self.assertEqual(self.core.read_text(), core)
+
+    def test_validation_failure_restores_identity_core_and_configuration(self):
+        paths = [self.config_path, self.runtime / 'config.toml', self.identity, self.core, self.legacy_soul]
+        before = {path: path.read_bytes() for path in paths}
+        self.validation_fails = True
+        with self.assertRaises(admin.AdminError):
+            self.manager.update_config(self.body(identity='新身份', soul='新核心', web_search='live'))
+        for path, content in before.items():
+            self.assertEqual(path.read_bytes(), content)
+        self.assertTrue(self.running)
+
+    def test_oversized_utf8_core_and_symlinks_fail_without_changing_files(self):
+        before = {path: path.read_bytes() for path in (self.config_path, self.identity, self.core)}
+        with self.assertRaises(admin.AdminError):
+            self.manager.update_config(self.body(soul='字' * 5500))
+        for path, content in before.items():
+            self.assertEqual(path.read_bytes(), content)
+        self.core.unlink()
+        self.core.symlink_to(self.legacy_soul)
+        legacy = self.legacy_soul.read_bytes()
+        with self.assertRaises(admin.AdminError):
+            self.manager.update_config(self.body())
+        self.assertTrue(self.core.is_symlink())
+        self.assertEqual(self.legacy_soul.read_bytes(), legacy)
+        self.assertEqual(self.identity.read_bytes(), before[self.identity])
+
+    def test_budget_counts_core_identity_and_maximum_single_style(self):
+        names = ['layered-a', 'layered-b', 'layered-c']
+        for name in names:
+            self.fixture_skill(name, 3000)
+        self.select_global(names[:2])
+        self.scoped_skills(names[1:])
+        # 27 KiB skills + a 15 KiB maximum style fits; summing both styles would not.
+        self.manager.update_config(self.body())
+        paths = [self.config_path, self.runtime / 'config.toml', self.identity, self.core,
+                 self.data / 'skills/layered-c/SKILL.md']
+        before = {path: path.read_bytes() for path in paths}
+        payloads = [self.body(identity='字' * 2000), self.body(soul='字' * 2000),
+                    {'section': 'skill', 'action': 'save', 'name': 'layered-c', 'description': 'Fixture.',
+                     'instructions': '中' * 5000, 'enabled': False}]
+        for body in payloads:
+            with self.subTest(section=body['section']), self.assertRaises(admin.AdminError):
+                self.manager.update_config(body)
+            for path, content in before.items():
+                self.assertEqual(path.read_bytes(), content)
+            self.assertTrue(self.running)
+
+    def test_default_and_explicit_persona_tool_selection_survive_form_save(self):
+        self.assertIn('persona_manage', self.manager.state()['config']['enabled_tools'])
+        self.assertNotIn('persona_manage', admin.TOOLS)
+        for selected in (None, ['time_now', 'persona_manage'], ['time_now'], []):
+            if selected is None:
+                self.config.pop('enabled_tools', None)
+            else:
+                self.config['enabled_tools'] = selected
+            self.write(self.config_path, admin.toml_dump(self.config))
+            self.manager.load()
+            expected = ['time_now', 'persona_manage'] if selected is None or 'persona_manage' in selected else ['time_now']
+            with self.subTest(selected=selected):
+                self.manager.update_config(self.body(enabled_tools=['time_now']))
+                self.assertEqual(tomllib.loads(self.config_path.read_text())['enabled_tools'], expected)
+                self.assertEqual(self.manager.state()['config']['enabled_tools'], expected)
+        self.manager.update_config(self.body(enabled_tools=['time_now', 'persona_manage']))
+        self.assertEqual(self.manager.state()['config']['enabled_tools'], ['time_now', 'persona_manage'])
+
+    def test_group_profile_rejects_style_but_allows_clear_and_reset(self):
+        path = self.document()
+        private = self.document(private=True)
+        before = {item: item.read_bytes() for item in (path, private, self.config_path)}
+        body = GroupProfileTests.body(self)
+        with self.assertRaises(admin.AdminError):
+            self.manager.conversation(body)
+        for item, content in before.items():
+            self.assertEqual(item.read_bytes(), content)
+        body['profile']['style'] = ' \n '
+        self.manager.conversation(body)
+        profile = json.loads(path.read_text())['state']['group_profile']
+        self.assertEqual(profile['fields']['style'], '')
+        self.assertEqual(profile['fields']['purpose'], body['profile']['purpose'])
+        self.assertEqual(profile['revision'], 1)
+        self.manager.conversation({'scope': 'group', 'id': 'test-group', 'action': 'profile_reset', 'expected_revision': '1'})
+        self.assertFalse(any(json.loads(path.read_text())['state']['group_profile']['fields'].values()))
+        self.assertEqual(private.read_bytes(), before[private])
+
+
 class DeviceCleanupTests(AdminFixture):
     def test_device_start_uses_validated_runtime_binary_with_independent_home(self):
         resolved = str(self.root / 'native-codex')
@@ -2193,7 +2343,7 @@ class PersonaToolSelectionTests(AdminFixture):
         self.write(self.config_path, admin.toml_dump(self.config))
         paths = [self.config_path, self.runtime / 'config.toml']
         before = {path: path.read_bytes() for path in paths}
-        for selected in [['shell_exec'], ['time_now', 'time_now'],
+        for selected in [['shell_exec'], ['persona_manage'], ['time_now', 'time_now'],
                          ['public_web_read', 'unknown_tool'], 'time_now', None,
                          [True], [{'name': 'time_now'}]]:
             with self.subTest(selected=selected), self.assertRaises(admin.AdminError) as error:
