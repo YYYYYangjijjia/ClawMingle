@@ -555,7 +555,22 @@ pub(super) fn command(
             "无法切换：请使用 /persona list 中的名称；时长为 1m 至 30d 或 今天。如会话默认模式缺失，请先用 /persona reset 恢复。".into()
         })
     };
-    super::control::control_reply(&mut candidate, seq, reply, config, now)?;
+    if config.persona_styles.enabled
+        && arguments == "list"
+        && config.persona_styles.may_switch(
+            &state.record(seq)?.message.author_id,
+            private,
+            &store.group_id,
+        )
+    {
+        let mut menu = super::command_menu::MenuReply::new(reply);
+        for style in config.persona_library.styles.values().take(10) {
+            menu.button(&style.name, &format!("/persona {}", style.id));
+        }
+        super::control::control_menu_reply(&mut candidate, seq, menu, config, now)?;
+    } else {
+        super::control::control_reply(&mut candidate, seq, reply, config, now)?;
+    }
     // Save the selection and its acknowledgement together before either is visible.
     store.save_state(&candidate)?;
     *state = candidate;
@@ -646,6 +661,7 @@ mod tests {
     #[test]
     fn spaced_names_list_markers_temporary_selection_and_reset_confirmation() {
         let (_root, store, mut config, mut state) = fixture();
+        config.reply_format = "markdown".into();
         let style = config.persona_library.styles.get_mut("bright").unwrap();
         style.name = "嗑糖 CP 粉".into();
         style.summary = "热情接话".into();
@@ -690,10 +706,30 @@ mod tests {
         assert!(reply.contains("bright · 嗑糖 CP 粉 [当前]：热情接话"));
         assert!(reply.contains("calm · 平和 [默认]"));
         assert!(reply.contains('\n'));
+        let menu = &state.requests.values().next_back().unwrap().bubbles[0];
+        assert_eq!(menu.command_buttons.len(), 2);
+        assert!(
+            menu.command_buttons
+                .iter()
+                .any(|button| button.label == "嗑糖 CP 粉" && button.command == "/persona bright")
+        );
+        assert_eq!(
+            store
+                .load()
+                .unwrap()
+                .requests
+                .values()
+                .next_back()
+                .unwrap()
+                .bubbles[0]
+                .command_buttons,
+            menu.command_buttons
+        );
         assert_eq!(
             persona_styles::selected_id(&config, &state, 7_201_000),
             "calm"
         );
+        config.reply_format = "text".into();
         let seq = ingest(&mut state, "member-b", "/persona reset");
         command(
             &mut state,
@@ -712,6 +748,18 @@ mod tests {
                 .text
                 .starts_with("行。")
         );
+        config.persona_styles.switchers.clear();
+        for text in ["/persona list", "/persona bright"] {
+            let seq = ingest(&mut state, "member-a", text);
+            command(&mut state, &store, seq, text, &config, false, now + 4).unwrap();
+            assert!(state.persona.as_ref().unwrap().selection.is_none());
+            assert!(
+                !state.requests.values().next_back().unwrap().bubbles[0]
+                    .command_buttons
+                    .iter()
+                    .any(|button| button.command.starts_with("/persona "))
+            );
+        }
     }
 
     #[test]

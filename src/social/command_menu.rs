@@ -498,7 +498,8 @@ mod tests {
     fn help_exposes_persona_commands_and_enabled_navigation() {
         for markdown in [false, true] {
             let enabled = help(markdown, true);
-            assert!(enabled.text.contains("/persona list") && enabled.text.contains("/性格"));
+            assert!(enabled.text.contains("/persona list") && enabled.text.contains("中文名"));
+            assert!(!enabled.text.contains("/性格"));
             assert!(
                 enabled
                     .buttons
