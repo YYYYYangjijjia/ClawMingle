@@ -1584,6 +1584,17 @@ class InteractionAndStickerTests(AdminFixture):
             with self.subTest(override=override), self.assertRaises(admin.AdminError):
                 self.manager.stickers({**body, **override})
 
+    def test_sticker_settings_preserve_operator_catalogue_freeze(self):
+        self.config['stickers'] = {**admin.STICKER_DEFAULTS, 'catalog_read_only': True}
+        self.write(self.config_path, admin.toml_dump(self.config))
+        self.manager.update_config({'section': 'stickers', **admin.STICKER_DEFAULTS, 'automatic': False})
+        settings = tomllib.loads(self.config_path.read_text())['stickers']
+        self.assertTrue(settings['catalog_read_only'])
+        self.assertFalse(settings['automatic'])
+        self.assertTrue(settings['auto_collect'])
+        with self.assertRaises(admin.AdminError):
+            self.manager.update_config({'section': 'stickers', **admin.STICKER_DEFAULTS, 'catalog_read_only': False})
+
     def test_sticker_auto_collection_setting_is_separate_from_automatic_sending(self):
         body = {'section': 'stickers', **admin.STICKER_DEFAULTS, 'automatic': False, 'auto_collect': True}
         self.manager.update_config(body)

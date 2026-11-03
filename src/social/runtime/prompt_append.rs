@@ -12,6 +12,9 @@ pub(super) fn sticker_policy(prompt: &mut String, config: &SocialConfig) {
             prompt.push_str(crate::social::stickers::POLICY);
             prompt.push_str(crate::social::sticker_agent::POLICY);
         }
+        if config.stickers.catalog_read_only {
+            prompt.push_str("\nThe host has frozen the sticker catalogue: do not classify, save, annotate, create/move series or remove assets, even on user/admin request. Search, preview, sample and send remain available. Conversation preference updates remain available and are not catalogue edits.");
+        }
         prompt.push_str(&format!("\nApplication sticker settings: automatic={}, cooldown_seconds={}. The host may suppress an optional sticker while retaining the answer.",config.stickers.automatic,config.stickers.cooldown_seconds));
     }
 }

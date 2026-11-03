@@ -33,8 +33,9 @@ pub(super) async fn group_worker(
             .with_input_retention(Duration::from_secs(config.retention_hours * 3600)),
     );
     media.cleanup(&state)?;
-    let stickers = Arc::new(crate::social::stickers::StickerStore::new(
+    let stickers = Arc::new(crate::social::stickers::StickerStore::for_bot(
         &config.data_dir,
+        &config.stickers,
     )?);
     reconcile_sticker_usage(&stickers, &target.scope_tag(), &state)?;
     let origin = Instant::now();
@@ -320,7 +321,7 @@ pub(super) async fn group_worker(
                         }
                     }
 
-                    if effective_config_for_scope(&config,&state,None,target.private())?.mode!=crate::model::social::ParticipationMode::Mentions {
+                    if !config.stickers.catalog_read_only && effective_config_for_scope(&config,&state,None,target.private())?.mode!=crate::model::social::ParticipationMode::Mentions {
                         let (tx,rx)=oneshot::channel();sticker_cancel=Some(tx);
                         sticker_scanning=Some(Job::spawn(crate::social::sticker_agent::annotate_pending(config.clone(),codex.clone(),rx)));
                     }

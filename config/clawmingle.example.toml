@@ -147,6 +147,7 @@ progress_interval_seconds = 45
 
 [stickers]
 auto_collect = true # 新图片自动分类收集；mode-1 不自动收集
+catalog_read_only = false # 冻结机器人素材/元数据/系列写入；仍可读取、发送及更新会话偏好
 enabled = true
 automatic = true
 cooldown_seconds = 0

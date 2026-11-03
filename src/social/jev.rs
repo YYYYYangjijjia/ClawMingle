@@ -194,6 +194,7 @@ impl JevClient {
         attach_images(&mut prepared, images)?;
         if !config.stickers.enabled
             || !config.stickers.auto_collect
+            || config.stickers.catalog_read_only
             || config.mode == ParticipationMode::Mentions
         {
             prepared
@@ -1287,7 +1288,9 @@ mod tests {
 
         for enabled in [false, true] {
             for auto_collect in [false, true] {
-                for automatic in [false, true] {
+                for (automatic, catalog_read_only) in
+                    [(false, false), (true, false), (false, true), (true, true)]
+                {
                     let root = tempfile::tempdir().unwrap();
                     std::fs::set_permissions(
                         root.path(),
@@ -1301,6 +1304,7 @@ mod tests {
                     config.stickers.enabled = enabled;
                     config.stickers.auto_collect = auto_collect;
                     config.stickers.automatic = automatic;
+                    config.stickers.catalog_read_only = catalog_read_only;
                     state.messages[0].message.images.push(ImageAttachment {
                         url: "https://example.invalid/fixture-earlier.png".into(),
                         content_type: "image/png".into(),
@@ -1395,9 +1399,9 @@ mod tests {
                     assert_eq!(old["images"][0]["status"], "available");
                     assert_eq!(
                         first["questions"].get("sticker_1").is_some(),
-                        enabled && auto_collect
+                        enabled && auto_collect && !catalog_read_only
                     );
-                    if !enabled || !auto_collect {
+                    if !enabled || !auto_collect || catalog_read_only {
                         // Even a classifier's positive result cannot enable storage.
                         let mut positive = judged.decision.clone();
                         positive.judgments.insert(
@@ -1410,7 +1414,21 @@ mod tests {
                         );
                         sticker_agent::accept_judgment(&config, "group", &judged.images, &positive)
                             .unwrap();
-                        assert!(!root.path().join("stickers").exists());
+                        if enabled && auto_collect {
+                            assert!(
+                                crate::social::stickers::StickerStore::for_bot(
+                                    root.path(),
+                                    &config.stickers
+                                )
+                                .unwrap()
+                                .catalogue()
+                                .unwrap()
+                                .assets
+                                .is_empty()
+                            );
+                        } else {
+                            assert!(!root.path().join("stickers").exists());
+                        }
                     }
                     recent.remember(seq, judged.visuals);
                     state.begin_decision(seq).unwrap();
