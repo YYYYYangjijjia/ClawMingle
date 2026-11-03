@@ -13,6 +13,7 @@ mod control;
 mod dispatch;
 pub(crate) mod documents;
 mod input_budget;
+mod input_observation;
 pub use documents::admin_operation as documents_admin_operation;
 pub use documents::schema as document_tool_schema;
 mod history;

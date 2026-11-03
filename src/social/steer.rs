@@ -164,7 +164,13 @@ impl Steering {
                 let (acknowledged, receiver) = oneshot::channel();
                 if self
                     .sender
-                    .try_send(SocialSteer { text, acknowledged })
+                    .try_send(SocialSteer {
+                        text,
+                        acknowledged,
+                        observation: Some(super::input_observation::amendment(
+                            state, id, &effective,
+                        )?),
+                    })
                     .is_ok()
                 {
                     // Even an unknown steer ACK may have changed native input.

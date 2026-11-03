@@ -271,6 +271,7 @@ impl ApprovalBroker {
             }
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
+        let mut observer = None;
         let mut sticker_preview = None;
         let mut timing_query = None;
         let mut output_workspace = None;
@@ -281,6 +282,17 @@ impl ApprovalBroker {
             &call.tool,
             &call.call_id,
         ) {
+            observer = lease.observer.clone();
+            if let Some(observer) = &observer {
+                observer(
+                    &call.thread_id,
+                    &call.turn_id,
+                    super::TurnObservation::ToolStarted {
+                        call_id: &call.call_id,
+                        tool: &call.tool,
+                    },
+                );
+            }
             output_workspace = lease
                 .can_read_workspace
                 .then(|| lease.workspace.as_ref().map(|w| w.directory.clone()))
@@ -381,6 +393,15 @@ impl ApprovalBroker {
             // failed call or encourage replay just because offloading failed.
             warn!("tool output archive unavailable; retaining original result");
         }
+        let observed_success = result.get("ok").and_then(JsonValue::as_bool);
+        let observed_unknown = result
+            .get("status")
+            .and_then(JsonValue::as_str)
+            .is_some_and(|status| status == "unknown" || status.ends_with("_unknown"));
+        let observed_instructions = result
+            .get("operation_instructions")
+            .and_then(JsonValue::as_str)
+            .is_some_and(|text| !text.is_empty());
         let mut response = if matches!(call.tool.as_str(), "sticker_lookup" | "sticker_manage") {
             sticker_tool_response(result, sticker_preview)
         } else {
@@ -400,7 +421,22 @@ impl ApprovalBroker {
         {
             items.push(serde_json::json!({"type":"inputText","text":format!("Host task timing (current request only): {timing}")}));
         }
-        let _ = client.respond_ok(req.id, &response).await;
+        let delivered = client.respond_ok(req.id, &response).await.is_ok();
+        if let Some(observer) = observer {
+            observer(
+                &call.thread_id,
+                &call.turn_id,
+                super::TurnObservation::ToolCompleted {
+                    call_id: &call.call_id,
+                    tool: &call.tool,
+                    action: call.arguments.get("action").and_then(JsonValue::as_str),
+                    success: observed_success,
+                    has_operation_instructions: observed_instructions,
+                    outcome_unknown: observed_unknown,
+                    delivered,
+                },
+            );
+        }
     }
 
     async fn dispatch_command(&self, client: &Arc<JsonRpcClient>, req: ServerRequest) {

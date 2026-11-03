@@ -660,6 +660,7 @@ pub(super) async fn group_worker(
                             let estimated_text_tokens=crate::social::input_budget::estimate(&request.prompt);
                             tracing::info!(initial_prompt_bytes, final_prompt_bytes=request.prompt.len(), estimated_text_tokens,
                                 image_inputs=visual_data.len(), "social input prepared; text estimate excludes native history and image tokens");
+                            let observer=Some(crate::social::input_observation::observer(&generation_config,&prompt_state,id,&context_receipt,&tools)?);
                             let input_fingerprint=crate::social::context_input::fingerprint(&request.prompt);
                             context_receipt.input_fingerprint=Some(input_fingerprint.clone());
                             context_receipt.policy_input_fingerprint.get_or_insert(input_fingerprint);
@@ -670,7 +671,7 @@ pub(super) async fn group_worker(
                                     else if name=="memory_manage" {crate::social::memory_agent::tool(&history,&task_permissions,&task_target,task_private,id,args)}
                                     else{crate::social::message_context::tool(&history,name,args)}
                                 }) as crate::codex::app_server::MessageQuery);
-                                let result=codex.execute_social_with_input(request,schema,crate::codex::app_server::SocialTurnInput{tool_catalog:crate::social::tool_catalog::catalog_for(&generation_config).clone(),admission:Some(model_permit),model_observer:None,images:visual_data,tools,workspace:workspace.clone(),messages,qq_info,documents,skill_packages,integrations,stickers:sticker_query,steer:Some(steer_rx),allow_long_wait:generation_config.interactions.enabled && generation_config.interactions.long_timeout_seconds==0,interaction,identity,group_profile,tool_calls:generation_config.interactions.enabled.then_some(generation_config.interactions.tool_calls),workspace_timeout_seconds:generation_config.interactions.enabled.then_some(generation_config.interactions.workspace_timeout_seconds)},Some(main_rx),Some(turn_updates)).await?;
+                                let result=codex.execute_social_with_input(request,schema,crate::codex::app_server::SocialTurnInput{tool_catalog:crate::social::tool_catalog::catalog_for(&generation_config).clone(),admission:Some(model_permit),model_observer:None,observer,images:visual_data,tools,workspace:workspace.clone(),messages,qq_info,documents,skill_packages,integrations,stickers:sticker_query,steer:Some(steer_rx),allow_long_wait:generation_config.interactions.enabled && generation_config.interactions.long_timeout_seconds==0,interaction,identity,group_profile,tool_calls:generation_config.interactions.enabled.then_some(generation_config.interactions.tool_calls),workspace_timeout_seconds:generation_config.interactions.enabled.then_some(generation_config.interactions.workspace_timeout_seconds)},Some(main_rx),Some(turn_updates)).await?;
                                 ensure!(result.generated_images.is_empty(),"shared_image_generation_disallowed");
                                 let mut generated_images=Vec::new();
                                 let reply_config=crate::social::interaction::reply_config(&generation_config,*budget_rx.borrow());
