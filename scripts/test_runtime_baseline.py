@@ -397,6 +397,31 @@ class RuntimeBaselineTests(unittest.TestCase):
         self.assertEqual(report['input_observation']['coverage']['oversized_events'], 1)
         self.assertNotIn(SECRET, json.dumps(report))
 
+    def test_sanitized_other_document_action_is_counted_without_raw_action(self):
+        self.rollout()
+        self.observations([policy(), document_event(action='other', result='failure',
+                           instructions_returned=False, raw_action=SECRET)])
+        report = self.collect()
+        self.assertNotIn('invalid_events', report['input_observation']['coverage'])
+        metrics = report['input_observation']['chat']['metrics']
+        self.assertEqual(metrics['document_tool_calls'], 1)
+        self.assertEqual(metrics['status_calls'], 0)
+        self.assertNotIn(SECRET, json.dumps(report))
+
+    def test_observer_boolean_and_integer_fields_are_not_coerced(self):
+        self.rollout()
+        invalid = [policy(schema_version=True), policy(schema_version=1.0),
+                   policy(policy_version=True), policy(policy_version=1.0),
+                   policy(revision=True), policy(at_ms=True), policy(conditional=1),
+                   policy(documents_declared=1), policy(documents_relevant=0),
+                   document_event(policy_revision=True), document_event(documents_relevant=1),
+                   document_event(instructions_returned=1)]
+        self.observations(invalid)
+        report = self.collect()['input_observation']
+        self.assertEqual(report['coverage']['invalid_events'], len(invalid))
+        self.assertEqual(report['chat']['coverage']['turns_with_policy'], 0)
+        self.assertEqual(report['chat']['metrics']['document_tool_calls'], 0)
+
     def test_group_cohort_filters_metrics_without_weakening_identity_guard(self):
         self.incoming(self.db, scope='group-b', seq=2, author='other', image=True)
         self.rollout([usage()])

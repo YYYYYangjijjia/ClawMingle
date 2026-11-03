@@ -156,7 +156,8 @@ def read(path, until, document_actions):
                 continue
             try:
                 value = json.loads(raw)
-                if not isinstance(value, dict) or value.get('schema_version') != 1:
+                if (not isinstance(value, dict) or not natural(value.get('schema_version'))
+                        or value['schema_version'] != 1):
                     raise ValueError
                 if not natural(value.get('at_ms')) or not all(digest(value.get(key)) for key in ('thread_key', 'turn_key')):
                     raise ValueError
@@ -167,7 +168,7 @@ def read(path, until, document_actions):
                     extra = ('source', 'revision', 'policy_version', 'conditional', 'documents_declared',
                              'documents_relevant', 'instructions')
                     if (value.get('source') not in ('turn', 'steer') or not natural(value.get('revision'))
-                            or value.get('policy_version') != 1
+                            or not natural(value.get('policy_version')) or value['policy_version'] != 1
                             or value.get('instructions') not in ('new', 'retained', 'absent', 'unknown')
                             or not all(isinstance(value.get(key), bool) for key in
                                        ('conditional', 'documents_declared', 'documents_relevant'))):
@@ -175,7 +176,7 @@ def read(path, until, document_actions):
                 elif value.get('event') == 'document_tool':
                     extra = ('call_key', 'action', 'result', 'instructions_before', 'instructions_returned',
                              'policy_revision', 'documents_relevant')
-                    if (not digest(value.get('call_key')) or value.get('action') not in document_actions
+                    if (not digest(value.get('call_key')) or value.get('action') not in (*document_actions, 'other')
                             or value.get('result') not in ('success', 'failure', 'unknown')
                             or value.get('instructions_before') not in ('present', 'absent', 'unknown')
                             or not isinstance(value.get('instructions_returned'), bool)

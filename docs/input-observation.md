@@ -67,6 +67,8 @@ python3 -B scripts/check_input_observation.py \
 
 三个 policy 开关和 `instructions_returned` 是布尔值。tool 的 `policy_revision`
 和 `documents_relevant` 可以为 null，表示没有可用的调用前规则记录。
+缺失或不合法的 action 由宿主统一输出固定值 `other`，不得保留原始 action。
+版本号、revision 和时间只接受整数，不能用布尔或浮点值代替。
 回合准备和预算重建不能重复计作开始；policy 仅在实际开始或 steer ACK 后记录。
 `retained` 只表示经验证的完整政策保留。tool 在授权后、执行前捕获说明状态、
 相关性和政策 revision，执行结束再记录结果，避免把执行期间收到的新 steer
