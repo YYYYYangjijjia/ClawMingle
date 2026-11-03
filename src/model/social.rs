@@ -370,6 +370,9 @@ pub struct CodexContextCheckpoint {
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RequestRecord {
+    /// Full immutable personality content for this request, including later revisions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub persona_snapshot: Option<PersonaSnapshot>,
     pub id: u64,
     /// A read-only batch explicitly handed this revision to individual execution.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -452,9 +455,46 @@ pub struct GroupProfile {
     pub updated_at_ms: i64,
 }
 
+/// Expression selection is scoped to one conversation; it grants no authority.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ConversationPersona {
+    pub default_style_id: Option<String>,
+    pub selection: Option<PersonaSelection>,
+    pub revision: u64,
+    pub source_seq: u64,
+    pub source_message_id: String,
+    pub updated_by: String,
+    pub updated_at_ms: i64,
+}
+
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PersonaSelection {
+    pub style_id: String,
+    pub expires_at_ms: Option<i64>,
+}
+
+/// Actual content, not only a mutable library ID. Tool authority is never captured.
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PersonaSnapshot {
+    pub schema_version: u32,
+    pub style_id: String,
+    pub style_name: String,
+    pub content_fingerprint: String,
+    pub rendered: String,
+    pub identity: String,
+    pub conversation_name: Option<String>,
+    pub group_profile: Option<GroupProfile>,
+    pub captured_at_ms: i64,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GroupState {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub persona: Option<ConversationPersona>,
     /// Explicit local social settings, independent from memories and shared persona files.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group_profile: Option<GroupProfile>,
@@ -487,6 +527,7 @@ pub struct GroupState {
 impl Default for GroupState {
     fn default() -> Self {
         Self {
+            persona: None,
             group_profile: None,
             identity: None,
             schema_version: 1,

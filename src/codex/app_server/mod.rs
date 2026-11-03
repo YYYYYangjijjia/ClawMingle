@@ -94,6 +94,7 @@ pub struct SocialTurnInput {
     pub documents: Option<QqQuery>,
     pub interaction: Option<QqQuery>,
     pub identity: Option<QqQuery>,
+    pub persona: Option<QqQuery>,
     pub group_profile: Option<QqQuery>,
     pub tool_calls: Option<usize>,
     pub workspace_timeout_seconds: Option<u64>,

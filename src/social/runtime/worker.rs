@@ -58,6 +58,8 @@ pub(super) async fn group_worker(
     let mut generation_mentions = std::collections::BTreeSet::new();
     let (interaction_tx, mut interaction_rx) =
         mpsc::channel::<crate::social::interaction::Event>(16);
+    let (persona_tx, mut persona_rx) =
+        mpsc::channel::<crate::social::persona_style_control::Event>(8);
     let (identity_tx, mut identity_rx) = mpsc::channel::<crate::social::persona_control::Event>(8);
     let (profile_tx, mut profile_rx) = mpsc::channel::<crate::social::group_profile::Event>(8);
     let mut long_budget: Option<tokio::sync::watch::Sender<bool>> = None;
@@ -106,7 +108,7 @@ pub(super) async fn group_worker(
                     crate::social::quotes::hydrate(&mut message.quotes,&reader);
                 }
                 if let Some(seq)=message_capacity.receive(&mut state,message,&config,target.private(),target.id(),chrono::Utc::now().timestamp_millis())? {
-                    let capabilities_revoked=route_received_command(&mut state,seq,&config,&target,&tasks).await?;
+                    let capabilities_revoked=route_received_command(&mut state,seq,&config,&target,&tasks,&store).await?;
                     if capabilities_revoked {
                         // Revoke issued tool leases immediately, then cancel without retrying
                         // the old request or publishing its stale final/failure response.
@@ -135,6 +137,14 @@ pub(super) async fn group_worker(
                     let observe=event.update.kind==crate::social::interaction::Kind::Observe;
                     let result=if current {crate::social::interaction::accept(&mut state,event.request_id,event.update,&config,chrono::Utc::now().timestamp_millis(),target.private())}else{Err(anyhow::anyhow!("task_update_stale"))};
                     let response=match result {Ok(value)=>{if !observe {store.save(&state)?;if let Some(budget)=&long_budget {budget.send_replace(true);}}value},Err(_)=>json!({"ok":false,"error":{"code":"task_update_unavailable","message":"当前任务不再接受进展更新。"}})};
+                    let _=event.reply.send(response);
+                }
+            }
+            persona=persona_rx.recv()=> {
+                if let Some(event)=persona {
+                    let current=!event.reply.is_closed() && generation_origin==Some((event.request_id,event.revision)) && generation.is_some_and(|(id,_)|id==event.request_id);
+                    let result=if current {crate::social::persona_style_control::apply(&mut state,&store,&config,target.private(),(event.request_id,generation.expect("current generation").1),&event.args,chrono::Utc::now().timestamp_millis())} else {Err(anyhow::anyhow!("stale_persona_turn"))};
+                    let response=result.unwrap_or_else(|_|crate::social::persona_style_control::error("persona_change_rejected"));
                     let _=event.reply.send(response);
                 }
             }
@@ -350,7 +360,7 @@ pub(super) async fn group_worker(
                             else{
                                 let mut effective=effective_config_for_scope(&config,&state,None,target.private())?;
                                 // A scheduled task cannot recursively create more schedules.
-                                effective.enabled_tools.retain(|name|!matches!(name.as_str(),"tasks_manage"|"memory_manage"|"identity_manage"|"group_profile_manage"|"task_update"|"sticker_lookup"|"sticker_manage"));
+                                effective.enabled_tools.retain(|name|!matches!(name.as_str(),"tasks_manage"|"memory_manage"|"persona_manage"|"identity_manage"|"group_profile_manage"|"task_update"|"sticker_lookup"|"sticker_manage"));
                                 let prompt=scheduled_task_prompt(&effective,&job.content)?;
                                 let request=execution_request(&GroupState::default(),prompt,&effective)?;
                                 let skill_packages=crate::social::skill_package::selected(&effective)?;
@@ -552,6 +562,7 @@ pub(super) async fn group_worker(
                         }
                         let Some(model_permit)=codex.try_social_admission() else {continue;};
                         while let Ok((id,revision,update,receipt))=updates_rx.try_recv() {apply_context_candidate(&mut state,id,revision,&update,receipt);apply_execution_update(&mut state,id,revision,update);}
+                        crate::social::persona_styles::capture_request(&mut state,&store,&config,id,chrono::Utc::now().timestamp_millis())?;
                         let revision=state.begin_generation(id)?;
                         pacing.started(origin.elapsed().as_millis() as i64);
                         generation_mentions=crate::social::mentions::members(&state);
@@ -608,6 +619,7 @@ pub(super) async fn group_worker(
                         let codex=codex.clone();let updates=updates_tx.clone();let timeout=config.codex.turn_timeout_seconds;let media=media.clone();
                         let (budget_tx,budget_rx)=tokio::sync::watch::channel(effective.interactions.enabled && state.requests[&id].long_task);long_budget=Some(budget_tx);
                         let interaction=effective.interactions.enabled.then(||crate::social::interaction::query(interaction_tx.clone(),id,revision));
+                        let persona=effective.persona_styles.enabled.then(||crate::social::persona_style_control::query(persona_tx.clone(),id,revision));
                         let identity=Some(crate::social::persona_control::query(identity_tx.clone(),id,revision));
                         let group_profile=(!target.private()).then(||crate::social::group_profile::query(profile_tx.clone(),id,revision));
                         let generation_config=effective.clone();let quote_state=state.clone();let recent_images=recent_sent_images(&state);
@@ -670,7 +682,7 @@ pub(super) async fn group_worker(
                                     else if name=="memory_manage" {crate::social::memory_agent::tool(&history,&task_permissions,&task_target,task_private,id,args)}
                                     else{crate::social::message_context::tool(&history,name,args)}
                                 }) as crate::codex::app_server::MessageQuery);
-                                let result=codex.execute_social_with_input(request,schema,crate::codex::app_server::SocialTurnInput{tool_catalog:crate::social::tool_catalog::catalog_for(&generation_config).clone(),admission:Some(model_permit),model_observer:None,images:visual_data,tools,workspace:workspace.clone(),messages,qq_info,documents,skill_packages,integrations,stickers:sticker_query,steer:Some(steer_rx),allow_long_wait:generation_config.interactions.enabled && generation_config.interactions.long_timeout_seconds==0,interaction,identity,group_profile,tool_calls:generation_config.interactions.enabled.then_some(generation_config.interactions.tool_calls),workspace_timeout_seconds:generation_config.interactions.enabled.then_some(generation_config.interactions.workspace_timeout_seconds)},Some(main_rx),Some(turn_updates)).await?;
+                                let result=codex.execute_social_with_input(request,schema,crate::codex::app_server::SocialTurnInput{tool_catalog:crate::social::tool_catalog::catalog_for(&generation_config).clone(),admission:Some(model_permit),model_observer:None,images:visual_data,tools,workspace:workspace.clone(),messages,qq_info,documents,skill_packages,integrations,stickers:sticker_query,steer:Some(steer_rx),allow_long_wait:generation_config.interactions.enabled && generation_config.interactions.long_timeout_seconds==0,interaction,identity,group_profile,persona,tool_calls:generation_config.interactions.enabled.then_some(generation_config.interactions.tool_calls),workspace_timeout_seconds:generation_config.interactions.enabled.then_some(generation_config.interactions.workspace_timeout_seconds)},Some(main_rx),Some(turn_updates)).await?;
                                 ensure!(result.generated_images.is_empty(),"shared_image_generation_disallowed");
                                 let mut generated_images=Vec::new();
                                 let reply_config=crate::social::interaction::reply_config(&generation_config,*budget_rx.borrow());

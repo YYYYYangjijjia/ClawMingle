@@ -6,8 +6,9 @@ use serde_json::Value;
 
 pub type StickerActionPolicy = fn(&str, &str) -> bool;
 
-const HOST_NAMES: [&str; 5] = [
+const HOST_NAMES: [&str; 6] = [
     "identity_manage",
+    "persona_manage",
     "group_profile_manage",
     "group_documents",
     "sticker_lookup",

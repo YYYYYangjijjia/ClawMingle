@@ -22,6 +22,10 @@ pub fn load(config: &mut SocialConfig) -> Result<()> {
 
 pub fn validate(config: &SocialConfig) -> Result<()> {
     config.persona_styles.validate()?;
+    ensure!(
+        !config.persona_styles.enabled || config.persona_files,
+        "layered_persona_requires_identity_file"
+    );
     if config.persona_files {
         ensure!(
             !config.identity.trim().is_empty()

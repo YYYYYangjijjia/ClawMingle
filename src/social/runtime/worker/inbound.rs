@@ -7,6 +7,7 @@ pub(super) async fn route_received_command(
     config: &SocialConfig,
     target: &ConversationTarget,
     tasks: &crate::social::tasks::TaskStore,
+    store: &crate::social::store::Store,
 ) -> Result<bool> {
     let record = state.record(seq)?;
     // Commands, skill installation and memory confirmation use original text only.
@@ -21,7 +22,16 @@ pub(super) async fn route_received_command(
     let author = state.record(seq)?.message.author_id.clone();
     let source = state.record(seq)?.message.id.clone();
     let grants_before = crate::social::integration_control::grant(state);
-    if crate::social::interaction::command(
+    if crate::social::persona_style_control::command(
+        state,
+        store,
+        seq,
+        &command_text,
+        config,
+        target.private(),
+        target.id(),
+        chrono::Utc::now().timestamp_millis(),
+    )? || crate::social::interaction::command(
         state,
         seq,
         &command_text,

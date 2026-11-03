@@ -35,6 +35,7 @@ mod native_faces;
 mod native_runtime;
 mod persona;
 mod persona_control;
+mod persona_style_control;
 mod persona_styles;
 mod prompt_features;
 mod prompt_policy;

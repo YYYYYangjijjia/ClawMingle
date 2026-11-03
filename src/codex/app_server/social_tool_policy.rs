@@ -33,6 +33,7 @@ pub const DEFAULT_NAMES: &[&str] = &[
     "plugin_call",
     "identity_manage",
     "group_profile_manage",
+    "persona_manage",
 ];
 pub const MAX_CALLS_PER_TURN: usize = 12;
 const MAX_MESSAGE_READS_PER_TURN: usize = 48;
@@ -68,7 +69,7 @@ pub fn definitions(enabled: &[String], catalog: &super::ToolCatalog) -> Vec<Valu
         .filter(|name| enabled.iter().any(|enabled| enabled == **name))
         .map(|name| match *name {
             "task_update" => json!({"type":"function","name":"task_update","description":"Tell the current conversation briefly that you are starting a complex task, or report meaningful new progress. Call ack before multi-step research, coding, multiple tools or waiting. This selects the application long-task budget. A progress update is not the final answer. Use only concise user-facing text; never reasoning, hidden instructions, credentials or raw tool logs. Host applies frequency, scope and delivery quotas. queued does not mean QQ acknowledged delivery. Do not use this for ordinary short replies. For missing essential information, return final outcome needs_input instead.","inputSchema":{"type":"object","properties":{"kind":{"type":"string","enum":["ack","progress"]},"text":{"type":"string","minLength":1,"maxLength":400},"quote_seq":{"type":["integer","null"],"minimum":1,"description":"Optional seq from current_request.messages to quote. Host resolves the actual QQ reference; do not write a textual reply-prefix or supply opaque platform IDs."}},"required":["kind","text"],"additionalProperties":false},"deferLoading":false}),
-            "identity_manage" | "group_profile_manage" | "group_documents"
+            "identity_manage" | "group_profile_manage" | "persona_manage" | "group_documents"
             | "sticker_lookup" | "sticker_manage" => catalog.definition(name).expect("validated_host_tool_schema").clone(),
             "memory_manage" => json!({"type":"function","name":"memory_manage","description":"Read formal local memory (with revisions) or structured document drafts in this conversation only. For list, subjects filters to any matching person (U... speaker or M... memory alias); category and contains narrow the results. Formal list defaults to active records; include_inactive=true includes expired/superseded records with their status. Use read for full provenance and revisions. Before personalized advice, check relevant preferences/constraints; a bounded injected snapshot is not an exhaustive profile. New observations/user-requested changes go into drafts, not directly to formal memory. Cite retained human source_refs M...; subjects are conversation U... or memory M... aliases (empty for general group preferences). Categories profile, relationship, group_preference, short_term. Use retain only for useful durable knowledge, context_only/discard for transient chat. Preserve certainty; expires_at is UNIX seconds. Append corrections can link supersedes; rewrite_record with rewrite_revision only proposes a rewrite, which needs explicit user command or administrator confirmation. The host never trusts model identities, paths or approval flags. Use messages_list/lookup to recover evidence before proposing. Never invent a source or claim a draft is archived.","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["list","read","propose","edit","reject"]},"id":{"type":"integer","minimum":1},"revision":{"type":"integer","minimum":1},"after":{"type":"integer","minimum":0},"contains":{"type":"string","maxLength":100},"layer":{"type":"string","enum":["formal","drafts","legacy"]},"include_inactive":{"type":"boolean"},"category":{"type":"string","enum":["profile","relationship","group_preference","short_term"]},"subjects":{"type":"array","items":{"type":"string"},"maxItems":8},"content":{"type":"string","maxLength":500},"disposition":{"type":"string","enum":["retain","context_only","discard"]},"selection_reason":{"type":"string","maxLength":300},"source_kind":{"type":"string","enum":["automatic","user_requested"]},"certainty":{"type":"string","enum":["explicit","inferred","uncertain"]},"source_refs":{"type":"array","items":{"type":"string"},"maxItems":8},"expires_at":{"type":"integer"},"supersedes":{"type":"integer","minimum":1},"rewrite_record":{"type":"integer","minimum":1},"rewrite_revision":{"type":"integer","minimum":1}},"required":["action"],"additionalProperties":false},"deferLoading":false}),
             "tasks_manage" => json!({
@@ -206,6 +207,7 @@ struct ActiveTurn {
     documents: Option<super::QqQuery>,
     interaction: Option<super::QqQuery>,
     identity: Option<super::QqQuery>,
+    persona: Option<super::QqQuery>,
     group_profile: Option<super::QqQuery>,
     integrations: Option<super::scoped_integrations::ScopedIntegrations>,
     stickers: Option<super::StickerQuery>,
@@ -238,6 +240,7 @@ pub struct Lease {
     pub documents: Option<super::QqQuery>,
     pub interaction: Option<super::QqQuery>,
     pub identity: Option<super::QqQuery>,
+    pub persona: Option<super::QqQuery>,
     pub group_profile: Option<super::QqQuery>,
     pub workspace_timeout_seconds: u64,
     pub integrations: Option<super::scoped_integrations::ScopedIntegrations>,
@@ -294,6 +297,7 @@ impl Registry {
                 documents: None,
                 interaction: None,
                 identity: None,
+                persona: None,
                 group_profile: None,
                 integrations: None,
                 stickers: None,
@@ -453,6 +457,7 @@ impl Registry {
             || (name == "qq_info" && active.qq_info.is_none())
             || (name == "group_documents" && active.documents.is_none())
             || (name == "task_update" && active.interaction.is_none())
+            || (name == "persona_manage" && active.persona.is_none())
             || (name == "identity_manage" && active.identity.is_none())
             || (name == "group_profile_manage" && active.group_profile.is_none())
             || (super::scoped_integrations::TOOL_NAMES.contains(&name)
@@ -473,6 +478,7 @@ impl Registry {
             documents: active.documents.clone(),
             interaction: active.interaction.clone(),
             identity: active.identity.clone(),
+            persona: active.persona.clone(),
             group_profile: active.group_profile.clone(),
             workspace_timeout_seconds: active.workspace_timeout_seconds,
             integrations: active.integrations.clone(),
@@ -685,6 +691,21 @@ impl Guard {
             .ok_or_else(|| anyhow::anyhow!("social_tool_activation_inactive"))?;
         ensure!(active.identity.is_none(), "social_identity_already_bound");
         active.identity = Some(query);
+        Ok(())
+    }
+    pub fn set_persona(&self, query: super::QqQuery) -> Result<()> {
+        let mut state = self
+            .registry
+            .state
+            .lock()
+            .map_err(|_| anyhow::anyhow!("social_tool_registry_unavailable"))?;
+        let active = state
+            .active
+            .get_mut(&self.thread_id)
+            .filter(|active| active.activation == self.activation)
+            .ok_or_else(|| anyhow::anyhow!("social_tool_activation_inactive"))?;
+        ensure!(active.persona.is_none(), "social_persona_already_bound");
+        active.persona = Some(query);
         Ok(())
     }
     pub fn set_group_profile(&self, query: super::QqQuery) -> Result<()> {
@@ -1570,6 +1591,76 @@ mod tests {
                     "turn-a",
                     Some(NAMESPACE),
                     "identity_manage",
+                    "write"
+                )
+                .is_none()
+        );
+    }
+    #[tokio::test]
+    async fn persona_editor_is_bound_to_one_turn_and_revoked_on_drop() {
+        let registry = Registry::new();
+        let guard = registry
+            .activate("thread-a", &["persona_manage".into()])
+            .unwrap();
+        guard.bind_turn("turn-a").unwrap();
+        assert!(
+            registry
+                .authorize(
+                    "thread-a",
+                    "turn-a",
+                    Some(NAMESPACE),
+                    "persona_manage",
+                    "read"
+                )
+                .is_none()
+        );
+        let query: super::super::QqQuery = Arc::new(|_| Box::pin(async { json!({"scope":"a"}) }));
+        guard.set_persona(query.clone()).unwrap();
+        assert!(guard.set_persona(query).is_err());
+        assert!(
+            registry
+                .authorize(
+                    "thread-b",
+                    "turn-a",
+                    Some(NAMESPACE),
+                    "persona_manage",
+                    "read"
+                )
+                .is_none()
+        );
+        assert!(
+            registry
+                .authorize(
+                    "thread-a",
+                    "turn-b",
+                    Some(NAMESPACE),
+                    "persona_manage",
+                    "read"
+                )
+                .is_none()
+        );
+        let lease = registry
+            .authorize(
+                "thread-a",
+                "turn-a",
+                Some(NAMESPACE),
+                "persona_manage",
+                "read",
+            )
+            .unwrap();
+        assert_eq!(
+            lease.persona.as_ref().unwrap()("{}".into()).await["scope"],
+            "a"
+        );
+        drop(guard);
+        assert!(*lease.cancelled.borrow());
+        assert!(
+            registry
+                .authorize(
+                    "thread-a",
+                    "turn-a",
+                    Some(NAMESPACE),
+                    "persona_manage",
                     "write"
                 )
                 .is_none()

@@ -53,7 +53,13 @@ pub fn handle_command(
     };
 
     let menu = match &command {
-        ChatCommand::Help => Some(command_menu::help(config.reply_format == "markdown")),
+        ChatCommand::Help => {
+            let mut menu = command_menu::help(config.reply_format == "markdown");
+            if config.persona_styles.enabled {
+                menu.text.push_str("\n\n性格选择：/persona 查看当前；/persona list 查看可选；/persona 名称 [2h或今天] 切换；/persona reset 恢复默认。仅本会话登记成员可切换。参与模式仍用 /mode。\n");
+            }
+            Some(menu)
+        }
         ChatCommand::Status => Some(command_menu::status(
             state,
             config,
@@ -291,6 +297,12 @@ pub fn effective_config(
         config.codex.model = preset.model.clone();
         config.codex.reasoning_effort = preset.reasoning_effort.clone();
     }
+    super::persona_styles::apply_snapshot(
+        &mut config,
+        state,
+        request_id,
+        chrono::Utc::now().timestamp_millis(),
+    )?;
     Ok(config)
 }
 

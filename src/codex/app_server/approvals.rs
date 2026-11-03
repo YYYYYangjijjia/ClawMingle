@@ -321,6 +321,7 @@ impl ApprovalBroker {
                     "qq_info"
                         | "task_update"
                         | "group_documents"
+                        | "persona_manage"
                         | "identity_manage"
                         | "group_profile_manage"
                 ) {
@@ -330,6 +331,8 @@ impl ApprovalBroker {
                         lease
                             .group_profile
                             .expect("authorized group profile editor")
+                    } else if call.tool == "persona_manage" {
+                        lease.persona.expect("authorized persona editor")
                     } else if call.tool == "identity_manage" {
                         lease.identity.expect("authorized identity editor")
                     } else if call.tool == "task_update" {

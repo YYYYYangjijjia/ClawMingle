@@ -296,6 +296,9 @@ impl AppServerSession {
                 if native.is_some() && self.supervisor.is_task_worker() {
                     guard.enable_native_children(client.connection_id)?;
                 }
+                if let Some(query) = &input.persona {
+                    guard.set_persona(query.clone())?;
+                }
                 if let Some(query) = &input.identity {
                     guard.set_identity(query.clone())?;
                 }

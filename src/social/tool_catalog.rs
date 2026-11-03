@@ -62,6 +62,7 @@ pub(super) fn catalog_for(config: &super::config::SocialConfig) -> &'static Tool
             vec![
                 super::persona_control::schema(),
                 super::group_profile::schema(),
+                super::persona_style_control::schema(),
                 describe(super::documents::schema(), DOCUMENTS_BRIEF),
                 describe(
                     super::sticker_agent::schema(false),
@@ -91,6 +92,7 @@ pub(super) fn catalog() -> &'static ToolCatalog {
             vec![
                 super::persona_control::schema(),
                 super::group_profile::schema(),
+                super::persona_style_control::schema(),
                 super::documents::schema(),
                 super::sticker_agent::schema(false),
                 super::sticker_agent::schema(true),
@@ -189,6 +191,7 @@ mod tests {
         for original in [
             super::super::persona_control::schema(),
             super::super::group_profile::schema(),
+            super::super::persona_style_control::schema(),
             super::super::documents::schema(),
             super::super::sticker_agent::schema(false),
             super::super::sticker_agent::schema(true),

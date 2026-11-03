@@ -55,6 +55,8 @@ pub struct SocialConfig {
     pub persona_styles: super::persona_styles::Settings,
     #[serde(skip)]
     pub persona_library: super::persona_styles::Library,
+    #[serde(skip)]
+    pub persona_snapshot: Option<crate::model::social::PersonaSnapshot>,
     /// Resolved from IDENTITY.md, never a second inline configuration source.
     #[serde(skip)]
     pub identity: String,
@@ -134,6 +136,7 @@ impl Default for SocialConfig {
             persona_files: false,
             persona_styles: Default::default(),
             persona_library: Default::default(),
+            persona_snapshot: None,
             identity: String::new(),
             conversation_name: None,
             group_profile: None,
@@ -142,7 +145,8 @@ impl Default for SocialConfig {
             enabled_tools: crate::codex::app_server::SocialTurnInput::TOOL_NAMES
                 .iter()
                 .filter(|name| {
-                    !crate::codex::app_server::scoped_integrations::TOOL_NAMES.contains(name)
+                    **name != "persona_manage"
+                        && !crate::codex::app_server::scoped_integrations::TOOL_NAMES.contains(name)
                 })
                 .map(|s| (*s).into())
                 .collect(),

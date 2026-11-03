@@ -47,7 +47,8 @@ pub(super) fn tool_names(config: &SocialConfig, private: bool) -> Vec<String> {
                     && config.documents.credential_file.is_some())
         })
         .filter(|name| {
-            (name.as_str() != "task_update" || config.interactions.enabled)
+            (name.as_str() != "persona_manage" || config.persona_styles.enabled)
+                && (name.as_str() != "task_update" || config.interactions.enabled)
                 && (!matches!(name.as_str(), "sticker_lookup" | "sticker_manage")
                     || config.stickers.enabled)
         })

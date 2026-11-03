@@ -262,20 +262,142 @@ pub(super) fn load(config: &mut SocialConfig) -> Result<()> {
         );
         config.persona_library =
             Library::load(&config.data_dir, &config.persona_styles.default_style_id)?;
+        if !config
+            .enabled_tools
+            .iter()
+            .any(|name| name == "persona_manage")
+        {
+            config.enabled_tools.push("persona_manage".into());
+        }
     }
     Ok(())
 }
 
 pub(super) fn instructions(config: &SocialConfig) -> Result<String> {
+    if let Some(snapshot) = &config.persona_snapshot {
+        ensure!(
+            snapshot.schema_version == 1 && !snapshot.rendered.is_empty(),
+            "persona_snapshot_invalid"
+        );
+        return Ok(snapshot.rendered.clone());
+    }
     let style = config
         .persona_library
         .resolve(&config.persona_styles.default_style_id)?;
+    render(config, style)
+}
+
+fn render(config: &SocialConfig, style: &Style) -> Result<String> {
     Ok(format!(
         "Administrator-configured identity (name and AI identity only):\n{}\nShared Soul core:\n{}\nCurrent expression style:\n{}\nProgram rules and permissions override Soul core; core overrides group boundaries, then expression style, then default presentation preferences. User-requested depth and format take precedence over optional style flourishes. Style never changes participation decisions, tools, memory approval, delivery state or professional completeness. Technical explanations may remain light; actual distress, conflict or an explicit request for seriousness takes precedence over jokes. Style examples are fictional phrasing references, never personal memory.\n",
         config.identity,
         config.persona_library.core,
         style.render()?
     ))
+}
+
+pub(super) fn selected_id<'a>(
+    config: &'a SocialConfig,
+    state: &'a crate::model::social::GroupState,
+    now: i64,
+) -> &'a str {
+    state
+        .persona
+        .as_ref()
+        .and_then(|p| p.selection.as_ref())
+        .filter(|selection| selection.expires_at_ms.is_none_or(|expiry| expiry > now))
+        .map(|selection| selection.style_id.as_str())
+        .or_else(|| {
+            state
+                .persona
+                .as_ref()
+                .and_then(|p| p.default_style_id.as_deref())
+        })
+        .unwrap_or(&config.persona_styles.default_style_id)
+}
+
+pub(super) fn apply_snapshot(
+    config: &mut SocialConfig,
+    state: &crate::model::social::GroupState,
+    request_id: Option<u64>,
+    now: i64,
+) -> Result<()> {
+    if !config.persona_styles.enabled {
+        return Ok(());
+    }
+    // A single request owns its immutable persona; cross-request batching is not
+    // supported by this opt-in implementation yet.
+    config.batching.enabled = false;
+    if let Some(snapshot) = request_id
+        .and_then(|id| state.requests.get(&id))
+        .and_then(|r| r.persona_snapshot.clone())
+    {
+        config.identity = snapshot.identity.clone();
+        config.conversation_name = snapshot.conversation_name.clone();
+        config.group_profile = snapshot.group_profile.clone();
+        config.persona_snapshot = Some(snapshot);
+        return Ok(());
+    }
+    let style_id = selected_id(config, state, now).to_owned();
+    let style_name = config.persona_library.resolve(&style_id)?.name.clone();
+    config.persona_snapshot = None;
+    let rendered = render(config, config.persona_library.resolve(&style_id)?)?;
+    if let Some(profile) = &config.group_profile {
+        ensure!(
+            profile.fields.style.trim().is_empty(),
+            "persona_group_style_requires_explicit_migration"
+        );
+    }
+    use sha1::{Digest, Sha1};
+    let content = serde_json::to_vec(&(
+        &rendered,
+        &config.identity,
+        &config.conversation_name,
+        &config.group_profile,
+    ))?;
+    config.persona_snapshot = Some(crate::model::social::PersonaSnapshot {
+        schema_version: 1,
+        style_id,
+        style_name,
+        content_fingerprint: format!("{:x}", Sha1::digest(content)),
+        rendered,
+        identity: config.identity.clone(),
+        conversation_name: config.conversation_name.clone(),
+        group_profile: config.group_profile.clone(),
+        captured_at_ms: now,
+    });
+    Ok(())
+}
+
+pub(super) fn capture_request(
+    state: &mut crate::model::social::GroupState,
+    store: &super::store::Store,
+    config: &SocialConfig,
+    id: u64,
+    now: i64,
+) -> Result<()> {
+    if !config.persona_styles.enabled
+        || state
+            .requests
+            .get(&id)
+            .is_some_and(|r| r.persona_snapshot.is_some())
+    {
+        return Ok(());
+    }
+    let mut effective = config.clone();
+    effective.identity = config.identity.clone();
+    effective.conversation_name = state.identity.as_ref().and_then(|i| i.display_name.clone());
+    effective.group_profile = state.group_profile.clone();
+    apply_snapshot(&mut effective, state, Some(id), now)?;
+    let mut candidate = state.clone();
+    candidate
+        .requests
+        .get_mut(&id)
+        .ok_or_else(|| anyhow::anyhow!("request_missing"))?
+        .persona_snapshot = effective.persona_snapshot;
+    store.save_state(&candidate)?;
+    *state = candidate;
+    Ok(())
 }
 
 #[cfg(test)]

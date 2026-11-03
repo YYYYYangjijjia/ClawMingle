@@ -2084,6 +2084,13 @@ fn codex_prompt_with_reserve(
         "native_image_generation_enabled":config.codex.credentials_file.is_none()&&config.codex.provider.as_deref().is_none_or(|p|p=="openai")});
     input["conversation_identity"] = super::persona_control::snapshot(state);
     input["group_profile_revision"] = super::group_profile::revision(state).into();
+    if let Some(snapshot) = &config.persona_snapshot {
+        input["conversation_identity"]["display_name"] = json!(snapshot.conversation_name);
+        input["conversation_identity"]["source"] = json!("request_persona_snapshot");
+        input["group_profile_revision"] =
+            json!(snapshot.group_profile.as_ref().map_or(0, |p| p.revision));
+        input["request_persona"] = json!({"style_id":snapshot.style_id,"name":snapshot.style_name,"content_fingerprint":snapshot.content_fingerprint,"captured_at_ms":snapshot.captured_at_ms,"note":"This request retains its captured identity/core/style and group profile across revisions. Changes made through control tools affect new requests."});
+    }
     input["context_selection"] = json!({"completed_sources_omitted":super::message_context::window(state,config).len().saturating_sub(super::message_context::request_window(state,id,config).len()),
         "note":"Fully delivered older request sources may be omitted from this fresh task. They are not inherited from another native thread. Use message_lookup/messages_list for their exact text when needed; recent delivered replies, current sources and quote contents remain available. Silent messages are retained within the configured window; preserved visual context is not a new task."});
     input["mention_candidates"] = super::mentions::candidates(state, id, config);
