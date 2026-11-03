@@ -304,6 +304,7 @@
     $$("select[name=mode] option").forEach(option => { if (option.value.startsWith("mode-")) option.textContent = modeName(option.value); });
     const persona = $("#persona-form");
     if (persona.dataset.dirty !== "true") {
+      persona.dataset.soulSource = config.persona?.soul_source || "";
       setField(persona, "identity", config.persona?.identity || "");
       setField(persona, "soul", config.soul || state.behavior?.soul?.effective || "");
       persona.elements.soul.maxLength = config.persona?.styles_enabled ? 16384 : 8000;
@@ -1472,10 +1473,11 @@
     renderBehavior(state.behavior.defaults);
     $("#behavior-form").dataset.dirty = "true";
   });
-  saveForm("#persona-form", data => {
+  saveForm("#persona-form", (data, form) => {
     const enabled = toolNames.filter(tool => $("#persona-form").elements.namedItem(`tool_${tool}`).checked);
     if (state?.config?.persona?.styles_enabled && state.config.enabled_tools.includes("persona_manage")) enabled.push("persona_manage");
-    return {section: "persona", identity: data.identity, soul: data.soul, web_search: data.web_search, enabled_tools: enabled};
+    return {section: "persona", identity: data.identity, soul: data.soul, expected_soul_source: form.dataset.soulSource,
+      web_search: data.web_search, enabled_tools: enabled};
   });
   $("#interactions-form").elements.feedback_mode.addEventListener("change", event => {
     const form = $("#interactions-form");

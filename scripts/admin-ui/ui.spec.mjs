@@ -7,6 +7,7 @@ test.use({ viewport: { width: 1360, height: 1000 }, reducedMotion: 'reduce', ser
 async function openAdmin(page, { base = '/', legacyPersona = false } = {}) {
   const state = stateFixture();
   if (legacyPersona) state.config.persona = { identity: '', files_enabled: false };
+  state.config.persona.soul_source = legacyPersona ? 'social.toml:soul' : 'persona/SOUL.md';
   const views = new Map(), requests = [], writes = [], errors = [];
   let stateReads = 0, conflict = true, failView = false, failArchive = false, heldView = null;
   const memoryFor = scope => {
@@ -42,9 +43,14 @@ async function openAdmin(page, { base = '/', legacyPersona = false } = {}) {
           state.behavior = { ...state.behavior, current: body.behavior, context_windows: body.context_windows,
             max_bubbles: body.max_bubbles, max_bubble_chars: body.max_bubble_chars };
         } else if (body.section === 'persona') {
+          if (state.config.persona.styles_enabled && body.expected_soul_source !== 'persona/SOUL_CORE.md') {
+            return route.fulfill({ status: 409, json: { error: '人格来源已变更，请重新读取后核对再保存；当前草稿尚未保存。' } });
+          }
           if (!body.identity.trim() || !body.soul.trim()) return route.fulfill({ status: 400, json: { error: '身份和性格不能为空。' } });
-          state.config.persona = { identity: body.identity, files_enabled: true };
+          state.config.persona = { ...state.config.persona, identity: body.identity, files_enabled: true,
+            soul_source: state.config.persona.styles_enabled ? 'persona/SOUL_CORE.md' : 'persona/SOUL.md' };
           state.config.soul = body.soul;
+          state.config.enabled_tools = body.enabled_tools;
         } else {
           errors.push(`Unexpected configuration section: ${body.section}`);
           return route.fulfill({ status: 400, json: { error: 'Unexpected test request' } });
@@ -223,6 +229,38 @@ test('legacy persona displays a migration hint and saves separate identity/soul 
   expect(api.writes.at(-1)).toMatchObject({ section: 'persona', identity: '迁移后的测试身份', soul: '当前测试性格' });
   await expect(page.locator('#identity-source-hint')).toContainText('IDENTITY.md');
   await expect(page.locator('#soul-source-hint')).toContainText('SOUL.md');
+  expect(api.errors).toEqual([]);
+});
+
+test('persona draft keeps its source across refresh and conflict; reloaded core saves the current source', async ({ page }) => {
+  const api = await openAdmin(page);
+  await page.locator('[data-view=persona]').click();
+  const form = page.locator('#persona-form');
+  await expect(form).toHaveAttribute('data-soul-source', 'persona/SOUL.md');
+  await form.locator('[name=soul]').fill('旧人格页面中尚未保存的草稿');
+  api.state.config.persona = { ...api.state.config.persona, styles_enabled: true,
+    soul_source: 'persona/SOUL_CORE.md', styles: [{id: 'calm', name: '平和'}] };
+  api.state.config.soul = '已部署的共享核心';
+  api.state.config.enabled_tools = ['persona_manage'];
+  api.state.config.mode = 'mode-3';
+  await page.locator('#refresh-state').click();
+  await expect(page.locator('#general-form [name=mode]')).toHaveValue('mode-3');
+  await expect(form).toHaveAttribute('data-soul-source', 'persona/SOUL.md');
+  await form.locator('button[type=submit]').click();
+  await expect(page.locator('.toast.error')).toContainText('人格来源已变更');
+  await expect(form).toHaveAttribute('data-dirty', 'true');
+  await expect(form.locator('[name=soul]')).toHaveValue('旧人格页面中尚未保存的草稿');
+  expect(api.writes.at(-1).expected_soul_source).toBe('persona/SOUL.md');
+  expect(api.state.config.soul).toBe('已部署的共享核心');
+  await page.reload();
+  await expect(form).toHaveAttribute('data-soul-source', 'persona/SOUL_CORE.md');
+  await expect(form.locator('[name=soul]')).toHaveValue('已部署的共享核心');
+  await expect(page.locator('#soul-source-hint')).toContainText('SOUL_CORE.md');
+  await form.locator('[name=soul]').fill('经核对的新核心');
+  await form.locator('button[type=submit]').click();
+  await expect(form).toHaveAttribute('data-dirty', 'false');
+  expect(api.writes.at(-1)).toMatchObject({expected_soul_source: 'persona/SOUL_CORE.md',
+    soul: '经核对的新核心', enabled_tools: ['persona_manage']});
   expect(api.errors).toEqual([]);
 });
 

@@ -1804,7 +1804,9 @@ class LayeredPersonaTests(AdminFixture):
     fixture_skill = SkillBudgetTests.fixture_skill
     select_global = SkillBudgetTests.select_global
     scoped_skills = SkillBudgetTests.scoped_skills
-    body = PersonaFilesTests.body
+
+    def body(self, **changes):
+        return {**PersonaFilesTests.body(self), 'expected_soul_source': 'persona/SOUL_CORE.md', **changes}
 
     def setUp(self):
         super().setUp()
@@ -1844,10 +1846,38 @@ class LayeredPersonaTests(AdminFixture):
         for path in (self.identity, self.core):
             self.assertEqual(path.stat().st_mode & 0o777, 0o600)
 
-    def test_old_client_updates_core_without_identity_or_legacy_soul_file(self):
+    def test_missing_or_stale_source_cannot_overwrite_core(self):
+        paths = [self.config_path, self.runtime / 'config.toml', self.identity, self.core, self.legacy_soul]
+        before = {path: path.read_bytes() for path in paths}
+        for source in (None, 'persona/SOUL.md', 'social.toml:soul', 'default', '', False, []):
+            body = self.body(soul='旧页面的旧人格', web_search='live')
+            if source is None:
+                body.pop('expected_soul_source')
+            else:
+                body['expected_soul_source'] = source
+            with self.subTest(source=source), self.assertRaises(admin.AdminError) as error:
+                self.manager.update_config(body)
+            self.assertEqual(error.exception.status, 409)
+            for path, content in before.items():
+                self.assertEqual(path.read_bytes(), content)
+            self.assertTrue(self.running)
+
+    def test_layered_draft_cannot_overwrite_legacy_soul_after_feature_is_disabled(self):
+        self.config['persona_styles']['enabled'] = False
+        self.write(self.config_path, admin.toml_dump(self.config))
+        before = {path: path.read_bytes() for path in (self.config_path, self.identity, self.core, self.legacy_soul)}
+        with self.assertRaises(admin.AdminError) as error:
+            self.manager.update_config(self.body())
+        self.assertEqual(error.exception.status, 409)
+        for path, content in before.items():
+            self.assertEqual(path.read_bytes(), content)
+
+    def test_correct_source_can_update_core_without_identity_or_legacy_soul_file(self):
         self.legacy_soul.unlink()
         before = self.identity.read_bytes()
-        self.manager.update_config({'section': 'persona', 'soul': '新共同核心', 'web_search': 'live'})
+        body = self.body(soul='新共同核心', web_search='live')
+        body.pop('identity')
+        self.manager.update_config(body)
         self.assertEqual(self.identity.read_bytes(), before)
         self.assertEqual(self.core.read_text(), '新共同核心')
         self.assertFalse(self.legacy_soul.exists())
@@ -1906,7 +1936,7 @@ class LayeredPersonaTests(AdminFixture):
                 self.assertEqual(path.read_bytes(), content)
             self.assertTrue(self.running)
 
-    def test_default_and_explicit_persona_tool_selection_survive_form_save(self):
+    def test_omitted_tools_preserve_selection_and_explicit_empty_does_not_grant_tools(self):
         self.assertIn('persona_manage', self.manager.state()['config']['enabled_tools'])
         self.assertNotIn('persona_manage', admin.TOOLS)
         for selected in (None, ['time_now', 'persona_manage'], ['time_now'], []):
@@ -1916,13 +1946,20 @@ class LayeredPersonaTests(AdminFixture):
                 self.config['enabled_tools'] = selected
             self.write(self.config_path, admin.toml_dump(self.config))
             self.manager.load()
-            expected = ['time_now', 'persona_manage'] if selected is None or 'persona_manage' in selected else ['time_now']
             with self.subTest(selected=selected):
-                self.manager.update_config(self.body(enabled_tools=['time_now']))
-                self.assertEqual(tomllib.loads(self.config_path.read_text())['enabled_tools'], expected)
-                self.assertEqual(self.manager.state()['config']['enabled_tools'], expected)
-        self.manager.update_config(self.body(enabled_tools=['time_now', 'persona_manage']))
-        self.assertEqual(self.manager.state()['config']['enabled_tools'], ['time_now', 'persona_manage'])
+                self.manager.update_config(self.body())
+                saved = tomllib.loads(self.config_path.read_text())
+                if selected is None:
+                    self.assertNotIn('enabled_tools', saved)
+                    self.assertIn('persona_manage', self.manager.state()['config']['enabled_tools'])
+                else:
+                    self.assertEqual(saved['enabled_tools'], selected)
+                self.manager.update_config(self.body(enabled_tools=[]))
+                self.assertEqual(tomllib.loads(self.config_path.read_text())['enabled_tools'], [])
+                self.assertEqual(self.manager.state()['config']['enabled_tools'], [])
+        for selected in (['time_now', 'persona_manage'], ['time_now']):
+            self.manager.update_config(self.body(enabled_tools=selected))
+            self.assertEqual(self.manager.state()['config']['enabled_tools'], selected)
 
     def test_group_profile_rejects_style_but_allows_clear_and_reset(self):
         path = self.document()

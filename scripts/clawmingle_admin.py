@@ -969,8 +969,10 @@ class Manager:
                 # Preserve operator-only catalogue freeze when saving visible settings.
                 cfg.setdefault('stickers', {}).update({key: body[key] for key in STICKER_DEFAULTS})
             elif section == 'persona':
-                require(set(body) <= {'section', 'identity', 'soul', 'web_search', 'enabled_tools'})
+                require(set(body) <= {'section', 'identity', 'soul', 'web_search', 'enabled_tools', 'expected_soul_source'})
                 styles_enabled = cfg.get('persona_styles', {}).get('enabled', False)
+                require((body.get('expected_soul_source') == 'persona/SOUL_CORE.md') == styles_enabled,
+                        '人格来源已变更，请重新读取后核对再保存；当前草稿尚未保存。', 409)
                 require(isinstance(body.get('soul'), str) and (styles_enabled or len(body['soul']) <= 8000))
                 require(body.get('web_search') in {'live', 'cached', 'disabled'})
                 soul_file = 'SOUL_CORE.md' if styles_enabled else 'SOUL.md'
@@ -1000,9 +1002,6 @@ class Manager:
                     require(isinstance(selected, list) and len(selected) <= len(allowed)
                             and all(isinstance(tool, str) and tool in allowed for tool in selected)
                             and len(set(selected)) == len(selected), '工具列表不正确。')
-                    # The persona tool has no editor here; preserve its configured selection.
-                    if styles_enabled and 'persona_manage' in cfg.get('enabled_tools', allowed) and 'persona_manage' not in selected:
-                        selected = selected + ['persona_manage']
                     cfg['enabled_tools'] = selected
                 save(self.runtime / 'config.toml', toml_dump(runtime))
             elif section == 'skill':
