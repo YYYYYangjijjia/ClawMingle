@@ -23,6 +23,7 @@ mod images;
 mod integration_control;
 mod interaction;
 mod jev;
+mod lifecycle;
 mod media;
 mod memory;
 mod memory_agent;

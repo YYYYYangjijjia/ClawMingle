@@ -30,7 +30,7 @@ use crate::{
     },
     qq::{
         C2CMessageEvent, GroupMessageAck, GroupMessageEvent, GroupSendError, InboundGatewayEvent,
-        InboundMessage, QqApiClient, spawn_chat_gateway,
+        InboundMessage, QqApiClient, spawn_chat_gateway_observed,
     },
 };
 
@@ -124,7 +124,17 @@ pub async fn run(mut config: SocialConfig) -> Result<()> {
     let gateway_dir = config.data_dir.join("qq");
     private_directory(&gateway_dir)?;
     let (tx, mut rx) = mpsc::channel(128);
-    let mut gateway = spawn_chat_gateway(gateway_dir, qq.clone(), tx);
+    let (mut gateway, health) = spawn_chat_gateway_observed(gateway_dir, qq.clone(), tx);
+    let (stop_notices, notice_stop) = oneshot::channel();
+    let mut notices = tokio::spawn(super::lifecycle::run(
+        config.clone(),
+        qq.clone(),
+        health,
+        notice_stop,
+    ));
+    let mut notices_finished = false;
+    let shutdown = super::lifecycle::shutdown_signal();
+    tokio::pin!(shutdown);
     // Existing private schedules must wake after restart without waiting for a
     // new QQ message to create their conversation worker.
     let mut private_sessions = 0usize;
@@ -146,7 +156,11 @@ pub async fn run(mut config: SocialConfig) -> Result<()> {
     println!("ClawMingle 群聊开发版已启动，按 Ctrl+C 停止。");
     let result = loop {
         tokio::select! {
-            _=tokio::signal::ctrl_c()=>break Ok(()),
+            result = &mut shutdown => break result,
+            _ = &mut notices, if !notices_finished => {
+                notices_finished = true;
+                eprintln!("ClawMingle connection notices/diagnostics stopped; chat service remains available.");
+            }
             result=&mut gateway=>break match result { Ok(Ok(()))=>Err(anyhow::anyhow!("qq_gateway_stopped")),Ok(Err(_))=>Err(anyhow::anyhow!("qq_gateway_failed")),Err(_)=>Err(anyhow::anyhow!("qq_gateway_task_failed")) },
             result=workers.join_next()=>break match result { Some(Ok(Err(error)))=>Err(error),_=>Err(anyhow::anyhow!("group_worker_stopped")) },
             event=rx.recv()=> {
@@ -176,7 +190,15 @@ pub async fn run(mut config: SocialConfig) -> Result<()> {
         }
     };
     gateway.abort();
+    let _ = stop_notices.send(());
     workers.shutdown().await;
+    if !notices_finished
+        && tokio::time::timeout(Duration::from_secs(10), &mut notices)
+            .await
+            .is_err()
+    {
+        notices.abort();
+    }
     codex.shutdown().await;
     println!("ClawMingle 已停止；未确认的发送将在下次启动时保留为未知状态。");
     result

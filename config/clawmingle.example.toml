@@ -180,3 +180,11 @@ enabled = false
 # browser_state_file = "/home/YOUR_USER/.config/clawmingle/qq-documents-browser/browser-state.json"
 # [documents.qq_native.groups]
 # YOUR_GROUP_OPENID = "12345" # Actual numeric QQ group, separately bound by the operator.
+
+# Optional service lifecycle notices, only to these explicit destinations.
+# No model call; startup requires QQ authentication and a heartbeat ACK.
+# Long connection outages are coalesced; unknown sends are never replayed.
+[service_notifications]
+enabled = false
+groups = [] # must already be in allowed_groups
+private_users = [] # use the owner's private OpenID, not group member OpenID

@@ -23,6 +23,7 @@ pub struct SocialConfig {
     pub quiet_ms: u64,
     pub max_wait_ms: u64,
     pub traffic: super::traffic::TrafficSettings,
+    pub service_notifications: super::lifecycle::Settings,
     pub model_admission: crate::codex::app_server::admission::ModelAdmissionConfig,
     pub input_budget: super::input_budget::InputBudget,
     pub input_policy: InputPolicy,
@@ -143,6 +144,7 @@ impl Default for SocialConfig {
             max_wait_ms: 4000,
             traffic: Default::default(),
             model_admission: Default::default(),
+            service_notifications: Default::default(),
             input_budget: Default::default(),
             input_policy: Default::default(),
             batching: Default::default(),
@@ -378,6 +380,7 @@ impl SocialConfig {
     pub fn validate(&self) -> Result<()> {
         ensure!(self.data_dir.is_absolute(), "absolute_data_path_required");
         self.model_admission.validate()?;
+        self.service_notifications.validate(self)?;
         self.backup.validate(&self.data_dir)?;
         ensure!(
             self.scope_admins.len() <= 64
