@@ -14,8 +14,8 @@ pub use api::{
     MaterialImage, QqApiClient, QqReadError, QqReadRequest, UploadedImage,
 };
 pub use gateway::{
-    GroupGatewayEvent, InboundGatewayEvent, InboundMessage, spawn_chat_gateway, spawn_gateway,
-    spawn_group_gateway,
+    GatewayHealth, GatewayPhase, GroupGatewayEvent, InboundGatewayEvent, InboundMessage,
+    spawn_chat_gateway, spawn_chat_gateway_observed, spawn_gateway, spawn_group_gateway,
 };
 pub use group::{
     GroupAttachment, GroupMessageAck, GroupMessageAckExt, GroupMessageElement, GroupMessageEvent,

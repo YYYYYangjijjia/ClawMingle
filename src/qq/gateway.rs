@@ -1,6 +1,6 @@
 use std::{
     collections::VecDeque,
-    future::pending,
+    future::{Future, pending},
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
@@ -9,7 +9,7 @@ use std::{
 use anyhow::{Context, Result, anyhow};
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
-use tokio::sync::{RwLock, mpsc, oneshot};
+use tokio::sync::{RwLock, mpsc, oneshot, watch};
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 use tracing::{error, info, warn};
 
@@ -236,6 +236,7 @@ pub fn spawn_gateway(data_dir: PathBuf, qq_client: Arc<QqApiClient>, events: C2C
         data_dir,
         qq_client,
         GatewayEvents::C2C(events),
+        None,
     ));
 }
 
@@ -248,7 +249,7 @@ pub fn spawn_group_gateway(
     qq_client: Arc<QqApiClient>,
     events: mpsc::Sender<GroupGatewayEvent>,
 ) -> tokio::task::JoinHandle<Result<()>> {
-    spawn_gateway_inner(data_dir, qq_client, GatewayEvents::Group(events))
+    spawn_gateway_inner(data_dir, qq_client, GatewayEvents::Group(events), None)
 }
 
 /// Start one bounded connection for both private and group messages. Each
@@ -259,13 +260,104 @@ pub fn spawn_chat_gateway(
     qq_client: Arc<QqApiClient>,
     events: mpsc::Sender<InboundGatewayEvent>,
 ) -> tokio::task::JoinHandle<Result<()>> {
-    spawn_gateway_inner(data_dir, qq_client, GatewayEvents::Chat(events))
+    spawn_gateway_inner(data_dir, qq_client, GatewayEvents::Chat(events), None)
+}
+
+/// Content-free connection diagnostics; healthy requires authentication and a heartbeat ACK.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct GatewayHealth {
+    pub phase: GatewayPhase,
+    pub generation: u64,
+    pub updated_at_ms: i64,
+    pub last_heartbeat_ack_ms: Option<i64>,
+    pub last_failure: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GatewayPhase {
+    Connecting,
+    Healthy,
+    Reconnecting,
+    Stopped,
+}
+
+pub fn spawn_chat_gateway_observed(
+    data_dir: PathBuf,
+    qq_client: Arc<QqApiClient>,
+    events: mpsc::Sender<InboundGatewayEvent>,
+) -> (
+    tokio::task::JoinHandle<Result<()>>,
+    watch::Receiver<GatewayHealth>,
+) {
+    let (status, receiver) = watch::channel(GatewayHealth {
+        phase: GatewayPhase::Connecting,
+        generation: 0,
+        updated_at_ms: chrono::Utc::now().timestamp_millis(),
+        last_heartbeat_ack_ms: None,
+        last_failure: None,
+    });
+    (
+        spawn_gateway_inner(
+            data_dir,
+            qq_client,
+            GatewayEvents::Chat(events),
+            Some(status),
+        ),
+        receiver,
+    )
+}
+
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+const HELLO_TIMEOUT: Duration = Duration::from_secs(15);
+const READY_TIMEOUT: Duration = Duration::from_secs(30);
+const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+
+#[derive(Debug, thiserror::Error)]
+#[error("QQ gateway deadline exceeded: {0}")]
+struct GatewayTimeout(&'static str);
+
+#[derive(Debug, thiserror::Error)]
+#[error("QQ gateway requires a fresh session")]
+struct FreshSessionRequired;
+
+async fn bounded<T>(
+    future: impl Future<Output = T>,
+    duration: Duration,
+    stage: &'static str,
+) -> Result<T> {
+    tokio::time::timeout(duration, future)
+        .await
+        .map_err(|_| GatewayTimeout(stage).into())
+}
+
+fn publish_health(
+    status: Option<&watch::Sender<GatewayHealth>>,
+    phase: GatewayPhase,
+    failure: Option<String>,
+) {
+    if let Some(status) = status {
+        status.send_modify(|s| {
+            if phase == GatewayPhase::Healthy {
+                if s.phase != GatewayPhase::Healthy {
+                    s.generation = s.generation.saturating_add(1);
+                }
+                s.last_heartbeat_ack_ms = Some(chrono::Utc::now().timestamp_millis());
+            }
+            s.phase = phase;
+            s.updated_at_ms = chrono::Utc::now().timestamp_millis();
+            if failure.is_some() {
+                s.last_failure = failure;
+            }
+        });
+    }
 }
 
 fn spawn_gateway_inner(
     data_dir: PathBuf,
     qq_client: Arc<QqApiClient>,
     events: GatewayEvents,
+    status: Option<watch::Sender<GatewayHealth>>,
 ) -> tokio::task::JoinHandle<Result<()>> {
     tokio::spawn(async move {
         let session_store = GatewaySessionStore::load_or_init(&data_dir)
@@ -273,15 +365,38 @@ fn spawn_gateway_inner(
             .map_err(|_| anyhow!("failed to initialize QQ gateway session store"))?;
         let mut reconnect_delay = Duration::from_secs(1);
         loop {
-            match connect_once(&qq_client, &events, &session_store, &mut reconnect_delay).await {
+            publish_health(status.as_ref(), GatewayPhase::Connecting, None);
+            match connect_once(
+                &qq_client,
+                &events,
+                &session_store,
+                &mut reconnect_delay,
+                status.as_ref(),
+            )
+            .await
+            {
                 Ok(()) => reconnect_delay = Duration::from_secs(1),
                 Err(err) if err.downcast_ref::<DurableConsumerUnavailable>().is_some() => {
+                    publish_health(
+                        status.as_ref(),
+                        GatewayPhase::Stopped,
+                        Some("durable_consumer_unavailable".into()),
+                    );
                     error!(
                         "QQ event consumer is closed, full, or failed to persist; gateway stopped"
                     );
                     return Err(err);
                 }
-                Err(_) => {
+                Err(err) => {
+                    let category = err
+                        .downcast_ref::<GatewayTimeout>()
+                        .map(|e| e.0)
+                        .unwrap_or("transport_or_protocol");
+                    publish_health(
+                        status.as_ref(),
+                        GatewayPhase::Reconnecting,
+                        Some(category.into()),
+                    );
                     // Neither a websocket error nor an upstream API response
                     // may expose a host, message payload or authentication data.
                     warn!(
@@ -301,6 +416,7 @@ async fn connect_once(
     events: &GatewayEvents,
     session_store: &GatewaySessionStore,
     reconnect_delay: &mut Duration,
+    status: Option<&watch::Sender<GatewayHealth>>,
 ) -> Result<()> {
     use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
@@ -310,7 +426,39 @@ async fn connect_once(
     let request = gateway_url
         .into_client_request()
         .map_err(|_| anyhow!("failed to build QQ websocket request"))?;
-    let (mut websocket, _) = connect_async(request).await?;
+    let (websocket, _) = bounded(connect_async(request), CONNECT_TIMEOUT, "connect").await??;
+    let result = run_connection(
+        websocket,
+        token,
+        events,
+        session_store,
+        reconnect_delay,
+        status,
+    )
+    .await;
+    if result
+        .as_ref()
+        .is_err_and(|error| error.is::<FreshSessionRequired>())
+    {
+        qq_client.invalidate_access_token().await;
+    }
+    result
+}
+
+async fn run_connection<S>(
+    mut websocket: tokio_tungstenite::WebSocketStream<S>,
+    token: String,
+    events: &GatewayEvents,
+    session_store: &GatewaySessionStore,
+    reconnect_delay: &mut Duration,
+    status: Option<&watch::Sender<GatewayHealth>>,
+) -> Result<()>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    let mut startup_deadline = tokio::time::Instant::now() + HELLO_TIMEOUT;
+    let mut authenticated = false;
+    let mut heartbeat_acknowledged = false;
     let session = session_store.snapshot().await;
     let mut last_seq = session.last_seq;
     let mut session_id = session.session_id;
@@ -325,6 +473,9 @@ async fn connect_once(
 
     loop {
         tokio::select! {
+            _ = tokio::time::sleep_until(startup_deadline), if !authenticated => {
+                return Err(GatewayTimeout(if heartbeat.is_none() { "hello" } else { "ready" }).into());
+            }
             sequence = next_persisted_sequence(&mut pending_acknowledgements) => {
                 let sequence = sequence?;
                 session_store.set_last_seq(Some(sequence)).await?;
@@ -338,13 +489,13 @@ async fn connect_once(
                 }
             } => {
                 if unacked_heartbeats >= MAX_MISSED_HEARTBEAT_ACKS {
-                    return Err(anyhow!("qq gateway heartbeat not acknowledged; connection is half-open"));
+                    return Err(GatewayTimeout("heartbeat_ack").into());
                 }
                 let payload = serde_json::json!({
                     "op": HEARTBEAT_EVENT,
                     "d": last_seq,
                 });
-                websocket.send(Message::Text(payload.to_string())).await?;
+                bounded(websocket.send(Message::Text(payload.to_string())), WRITE_TIMEOUT, "heartbeat_write").await??;
                 unacked_heartbeats += 1;
             }
             message = websocket.next() => {
@@ -362,7 +513,9 @@ async fn connect_once(
                         let mut message_acknowledgement = None;
                         match payload.op {
                             HELLO_EVENT => {
+                                anyhow::ensure!(heartbeat.is_none(), "duplicate_gateway_hello");
                                 let hello: HelloPayload = serde_json::from_value(payload.d)?;
+                                startup_deadline = tokio::time::Instant::now() + READY_TIMEOUT;
                                 // Clamp the server-provided interval: tokio::time::interval
                                 // panics on a zero period, and heartbeat_interval is untrusted
                                 // network data from the gateway HELLO frame. A floor also keeps
@@ -373,41 +526,47 @@ async fn connect_once(
                                 heartbeat = Some(interval);
                                 if let (Some(existing_session), Some(seq)) = (session_id.as_deref(), last_seq) {
                                     info!("resuming QQ gateway session");
-                                    websocket.send(Message::Text(serde_json::json!({
+                                    bounded(websocket.send(Message::Text(serde_json::json!({
                                         "op": RESUME_EVENT,
                                         "d": {
                                             "token": format!("QQBot {}", token),
                                             "session_id": existing_session,
                                             "seq": seq,
                                         }
-                                    }).to_string())).await?;
+                                    }).to_string())), WRITE_TIMEOUT, "identify_or_resume_write").await??;
                                 } else {
                                     let intents = INTENT_GROUP_AND_C2C;
                                     info!("identifying qq gateway with intents {}", intents);
-                                    websocket.send(Message::Text(serde_json::json!({
+                                    bounded(websocket.send(Message::Text(serde_json::json!({
                                         "op": IDENTIFY_EVENT,
                                         "d": {
                                             "token": format!("QQBot {}", token),
                                             "intents": intents,
                                             "shard": [0, 1],
                                         }
-                                    }).to_string())).await?;
+                                    }).to_string())), WRITE_TIMEOUT, "identify_or_resume_write").await??;
                                 }
                             }
                             DISPATCH_EVENT => {
                                 match payload.t.as_deref() {
                                     Some("READY") => {
+                                        anyhow::ensure!(heartbeat.is_some(), "gateway_ready_before_hello");
                                         let ready: ReadyPayload = serde_json::from_value(payload.d)?;
                                         info!("QQ gateway ready");
                                         bot_id = ready.user.map(|user| user.id);
                                         session_store.set_bot_id(bot_id.clone()).await?;
                                         session_id = Some(ready.session_id.clone());
                                         session_store.set_session_id(session_id.clone()).await?;
+                                        authenticated = true;
+                                        if heartbeat_acknowledged { publish_health(status, GatewayPhase::Healthy, None); }
                                         // Connection is healthy again; reset the reconnect backoff
                                         // so the next unexpected drop retries promptly.
                                         *reconnect_delay = Duration::from_secs(1);
                                     }
                                     Some("RESUMED") => {
+                                        anyhow::ensure!(heartbeat.is_some(), "gateway_resumed_before_hello");
+                                        authenticated = true;
+                                        if heartbeat_acknowledged { publish_health(status, GatewayPhase::Healthy, None); }
                                         info!("qq gateway session resumed");
                                         *reconnect_delay = Duration::from_secs(1);
                                     }
@@ -418,7 +577,11 @@ async fn connect_once(
                                 }
                             }
                             HEARTBEAT_ACK_EVENT => {
-                                unacked_heartbeats = 0;
+                                if heartbeat.is_some() && unacked_heartbeats > 0 {
+                                    unacked_heartbeats = 0;
+                                    heartbeat_acknowledged = true;
+                                    if authenticated { publish_health(status, GatewayPhase::Healthy, None); }
+                                }
                             }
                             RECONNECT_EVENT => {
                                 return Err(anyhow!("qq gateway requested reconnect"));
@@ -428,7 +591,7 @@ async fn connect_once(
                                 warn!("qq gateway invalid session, can_resume={}", can_resume);
                                 if !can_resume {
                                     session_store.clear().await?;
-                                    qq_client.invalidate_access_token().await;
+                                    return Err(FreshSessionRequired.into());
                                 }
                                 return Err(anyhow!("qq gateway invalid session"));
                             }
@@ -450,7 +613,7 @@ async fn connect_once(
                         }
                     }
                     Message::Ping(payload) => {
-                        websocket.send(Message::Pong(payload)).await?;
+                        bounded(websocket.send(Message::Pong(payload)), WRITE_TIMEOUT, "pong_write").await??;
                     }
                     Message::Close(_) => {
                         return Err(anyhow!("QQ gateway closed"));
@@ -799,5 +962,170 @@ mod tests {
             .expect("write garbage");
 
         assert!(GatewaySessionStore::load_or_init(dir.path()).await.is_err());
+    }
+}
+
+#[cfg(test)]
+mod connection_deadline_tests {
+    use super::*;
+    use tokio_tungstenite::{WebSocketStream, tungstenite::protocol::Role};
+
+    async fn pair() -> (
+        WebSocketStream<tokio::io::DuplexStream>,
+        WebSocketStream<tokio::io::DuplexStream>,
+    ) {
+        let (client, server) = tokio::io::duplex(4096);
+        (
+            WebSocketStream::from_raw_socket(client, Role::Client, None).await,
+            WebSocketStream::from_raw_socket(server, Role::Server, None).await,
+        )
+    }
+    fn health() -> GatewayHealth {
+        GatewayHealth {
+            phase: GatewayPhase::Connecting,
+            generation: 0,
+            updated_at_ms: 0,
+            last_heartbeat_ack_ms: None,
+            last_failure: None,
+        }
+    }
+    #[tokio::test(start_paused = true)]
+    async fn connect_and_write_waits_have_deadlines() {
+        for (duration, stage) in [(CONNECT_TIMEOUT, "connect"), (WRITE_TIMEOUT, "write")] {
+            let error = bounded(pending::<()>(), duration, stage).await.unwrap_err();
+            assert_eq!(error.downcast_ref::<GatewayTimeout>().unwrap().0, stage);
+        }
+    }
+    #[tokio::test(start_paused = true)]
+    async fn accepted_socket_without_hello_expires() {
+        let (client, _server) = pair().await;
+        let temp = tempfile::tempdir().unwrap();
+        let store = GatewaySessionStore::load_or_init(temp.path())
+            .await
+            .unwrap();
+        let (tx, _rx) = mpsc::channel(2);
+        let mut delay = Duration::from_secs(1);
+        let error = run_connection(
+            client,
+            "test-token".into(),
+            &GatewayEvents::Chat(tx),
+            &store,
+            &mut delay,
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.downcast_ref::<GatewayTimeout>().unwrap().0, "hello");
+    }
+    #[tokio::test(start_paused = true)]
+    async fn heartbeat_acks_without_ready_do_not_extend_auth_deadline() {
+        let (client, mut server) = pair().await;
+        let peer = tokio::spawn(async move {
+            server
+                .send(Message::Text(
+                    serde_json::json!({"op":HELLO_EVENT,"d":{"heartbeat_interval":1000}})
+                        .to_string(),
+                ))
+                .await
+                .unwrap();
+            while let Some(Ok(Message::Text(text))) = server.next().await {
+                let message: serde_json::Value = serde_json::from_str(&text).unwrap();
+                if message["op"] == HEARTBEAT_EVENT
+                    && server
+                        .send(Message::Text(
+                            serde_json::json!({"op":HEARTBEAT_ACK_EVENT,"d":null}).to_string(),
+                        ))
+                        .await
+                        .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        let temp = tempfile::tempdir().unwrap();
+        let store = GatewaySessionStore::load_or_init(temp.path())
+            .await
+            .unwrap();
+        let (tx, _rx) = mpsc::channel(2);
+        let mut delay = Duration::from_secs(1);
+        let (status, receiver) = watch::channel(health());
+        let error = run_connection(
+            client,
+            "test-token".into(),
+            &GatewayEvents::Chat(tx),
+            &store,
+            &mut delay,
+            Some(&status),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.downcast_ref::<GatewayTimeout>().unwrap().0, "ready");
+        assert_eq!(receiver.borrow().generation, 0);
+        peer.abort();
+    }
+    #[tokio::test]
+    async fn authenticated_connection_requires_heartbeat_ack_before_healthy() {
+        let (client, mut server) = pair().await;
+        let temp = tempfile::tempdir().unwrap();
+        let store = GatewaySessionStore::load_or_init(temp.path())
+            .await
+            .unwrap();
+        let (tx, _rx) = mpsc::channel(2);
+        let (status, mut receiver) = watch::channel(health());
+        let connection = tokio::spawn(async move {
+            let mut delay = Duration::from_secs(1);
+            run_connection(
+                client,
+                "test-token".into(),
+                &GatewayEvents::Chat(tx),
+                &store,
+                &mut delay,
+                Some(&status),
+            )
+            .await
+        });
+        server
+            .send(Message::Text(
+                serde_json::json!({"op":HELLO_EVENT,"d":{"heartbeat_interval":1000}}).to_string(),
+            ))
+            .await
+            .unwrap();
+        server.send(Message::Text(serde_json::json!({"op":DISPATCH_EVENT,"t":"READY","s":1,"d":{"session_id":"test-session","user":{"id":"test-bot"}}}).to_string())).await.unwrap();
+        // Wait until the client actually sends a heartbeat; READY alone is insufficient.
+        loop {
+            let Message::Text(m) = server.next().await.unwrap().unwrap() else {
+                continue;
+            };
+            if serde_json::from_str::<serde_json::Value>(&m).unwrap()["op"] == HEARTBEAT_EVENT {
+                break;
+            }
+        }
+        assert_ne!(receiver.borrow().phase, GatewayPhase::Healthy);
+        server
+            .send(Message::Text(
+                serde_json::json!({"op":HEARTBEAT_ACK_EVENT,"d":null}).to_string(),
+            ))
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(2), receiver.changed())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(receiver.borrow().phase, GatewayPhase::Healthy);
+        assert_eq!(receiver.borrow().generation, 1);
+        assert!(receiver.borrow().last_heartbeat_ack_ms.is_some());
+        connection.abort();
+    }
+    #[test]
+    fn coalesced_reconnect_still_has_a_new_generation() {
+        let (status, receiver) = watch::channel(health());
+        publish_health(Some(&status), GatewayPhase::Healthy, None);
+        publish_health(
+            Some(&status),
+            GatewayPhase::Reconnecting,
+            Some("connect".into()),
+        );
+        publish_health(Some(&status), GatewayPhase::Healthy, None);
+        assert_eq!(receiver.borrow().generation, 2);
     }
 }
