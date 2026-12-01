@@ -1050,6 +1050,31 @@ class TransactionTests(AdminFixture):
 
 
 class SkillsAndLoginTests(AdminFixture):
+    def test_saved_expired_credentials_do_not_claim_live_authentication(self):
+        payload = admin.base64.urlsafe_b64encode(json.dumps({'exp': 1, 'private_claim': 'never-project'}).encode()).decode().rstrip('=')
+        synthetic = '.'.join(('fixture', payload, 'signature'))
+        self.write(self.runtime / 'auth.json', json.dumps({'tokens': {'access_token': synthetic}}))
+        state = self.manager.login_state()
+        self.assertTrue(state['authenticated'])  # Preserves the saved-credential compatibility field.
+        self.assertEqual(state['validity'], 'not_checked')
+        self.assertTrue(state['access_token_expired'])
+        self.assertEqual(state['access_token_expires_at'], 1)
+        self.assertNotIn('never-project', json.dumps(state))
+        self.assertEqual(self.actions, [])
+
+    def test_valid_opaque_and_malformed_tokens_do_not_trigger_network_or_crash(self):
+        for payload, expired in [({'exp': 4102444800}, False), ({'exp': True}, False), (['not-an-object'], False)]:
+            segment = admin.base64.urlsafe_b64encode(json.dumps(payload).encode()).decode().rstrip('=')
+            synthetic = '.'.join(('fixture', segment, 'signature'))
+            self.write(self.runtime / 'auth.json', json.dumps({'tokens': {'access_token': synthetic}}))
+            state = self.manager.login_state()
+            self.assertEqual(state['access_token_expired'], expired)
+            self.assertEqual(state['validity'], 'not_checked')
+        for token in ['opaque', 'broken.!@#.value']:
+            self.write(self.runtime / 'auth.json', json.dumps({'tokens': {'access_token': token}}))
+            self.assertIsNone(self.manager.login_state()['access_token_expires_at'])
+        self.assertEqual(self.actions, [])
+
     def save_skill(self, enabled=True):
         return self.manager.update_config({
             'section': 'skill', 'action': 'save', 'name': 'test-summary',

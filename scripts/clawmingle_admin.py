@@ -315,12 +315,26 @@ class Manager:
 
     def login_state(self):
         auth = self.runtime / 'auth.json'
-        state = {'authenticated': False, 'kind': 'none',
+        # Saved credentials are not proof of a live model session. Expiry is
+        # local metadata only: native Codex may still refresh an expired token.
+        state = {'authenticated': False, 'kind': 'none', 'validity': 'not_checked',
+                 'access_token_expired': False, 'access_token_expires_at': None,
                  'personal_available': (self.home / '.codex/auth.json').is_file()}
         if auth.exists():
             value = json.loads(private_read(auth))
             state['authenticated'] = bool(value.get('OPENAI_API_KEY') or value.get('tokens', {}).get('access_token'))
             state['kind'] = 'api_key' if value.get('OPENAI_API_KEY') else 'chatgpt'
+            token = value.get('tokens', {}).get('access_token', '')
+            if state['kind'] == 'chatgpt' and isinstance(token, str):
+                try:
+                    segment = token.split('.')[1]
+                    payload = json.loads(base64.b64decode(segment + '=' * (-len(segment) % 4), altchars=b'-_', validate=True))
+                    expiry = payload.get('exp') if isinstance(payload, dict) else None
+                    if type(expiry) is int and 0 < expiry < 253402300800:
+                        state['access_token_expires_at'] = expiry
+                        state['access_token_expired'] = expiry <= time.time()
+                except (IndexError, ValueError, UnicodeError):
+                    pass  # Opaque access tokens have no locally inspectable expiry.
         if self.device:
             state['device'] = self.device_state()
         return state

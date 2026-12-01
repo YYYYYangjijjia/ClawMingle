@@ -307,3 +307,20 @@ test('late memory responses cannot replace a new scope, and failed maintenance p
   }
   expect(api.errors).toEqual([]);
 });
+
+
+test('saved credentials never claim verified authorization and show expiry', async ({ page }) => {
+  const api = await openAdmin(page);
+  await page.locator('[data-view="login"]').click();
+  api.state.credentials.provider = false;
+  api.state.login = { authenticated: true, kind: 'chatgpt', access_token_expired: true, validity: 'not_checked' };
+  await page.locator('#refresh-state').click();
+  await expect(page.locator('#login-status-title')).toHaveText('访问凭据已过期');
+  await expect(page.locator('#login-badge')).toHaveText('需要刷新或重新授权');
+  await expect(page.locator('#ready-codex')).toHaveText('凭据需刷新');
+  api.state.login.access_token_expired = false;
+  await page.locator('#refresh-state').click();
+  await expect(page.locator('#login-status-title')).toHaveText('已保存机器人登录信息');
+  await expect(page.locator('#login-badge')).toHaveText('登录信息已保存');
+  await expect(page.locator('#ready-codex')).toHaveText('已配置');
+});

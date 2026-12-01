@@ -249,9 +249,10 @@
       const connection = config.connections?.[target];
       badge(`#${target}-credential-badge`, connection?.configured ? connection.enabled ? "已开启" : "已配置 · 已关闭" : "待授权或配置", connection?.configured && connection.enabled ? "success" : "neutral");
     }
-    const codexReady = Boolean(state.login?.authenticated || state.credentials?.provider);
-    badge("#ready-codex", codexReady ? "已就绪" : "待登录", codexReady ? "success" : "warning");
-    badge("#provider-credential-badge", state.credentials?.provider ? "密钥已保存" : state.login?.authenticated ? "使用独立登录" : "待配置", codexReady ? "success" : "warning");
+    const codexConfigured = Boolean(state.login?.authenticated || state.credentials?.provider);
+    const loginExpired = !state.credentials?.provider && state.login?.authenticated && state.login?.access_token_expired;
+    badge("#ready-codex", loginExpired ? "凭据需刷新" : codexConfigured ? "已配置" : "待登录", codexConfigured && !loginExpired ? "success" : "warning");
+    badge("#provider-credential-badge", state.credentials?.provider ? "密钥已保存" : loginExpired ? "登录凭据已过期" : state.login?.authenticated ? "登录信息已保存" : "待配置", codexConfigured && !loginExpired ? "success" : "warning");
     const gateway = state.health?.qq_gateway;
     if (gateway) text("#health-detail", gateway.connected === true || gateway.ok === true ? "QQ 消息连接正常；模型测试仍由你手动触发。" : gateway.message || "消息连接状态已读取，必要时可手动测试连接。");
     text("#updated-label", `更新于 ${lastUpdated.toLocaleTimeString("zh-CN", { hour12: false })}`);
@@ -672,10 +673,11 @@
   function renderLogin() {
     const login = state.login || {};
     const authenticated = Boolean(login.authenticated);
-    text("#login-status-title", authenticated ? "机器人已登录" : "机器人尚未登录");
+    const expired = authenticated && Boolean(login.access_token_expired);
+    text("#login-status-title", expired ? "访问凭据已过期" : authenticated ? "已保存机器人登录信息" : "机器人尚未登录");
     const loginLabel = login.kind === "api_key" ? " API Key" : login.kind === "chatgpt" ? "独立 ChatGPT 账号" : "独立账号";
-    text("#login-status-detail", authenticated ? `当前使用${loginLabel}连接。` : "你可以使用已有登录，或为机器人完成一次设备授权。");
-    badge("#login-badge", authenticated ? "授权有效" : "等待登录", authenticated ? "success" : "warning");
+    text("#login-status-detail", expired ? "本地访问凭据已过期，Codex 会尝试刷新；若持续登录失败，请重新完成设备授权。" : authenticated ? `已保存${loginLabel}登录信息；实际可用性以模型调用或连接检查结果为准。` : "你可以使用已有登录，或为机器人完成一次设备授权。");
+    badge("#login-badge", expired ? "需要刷新或重新授权" : authenticated ? "登录信息已保存" : "等待登录", authenticated && !expired ? "success" : "warning");
     text("#personal-available", login.personal_available ? "已找到可用于授权的个人登录。" : "暂未发现可复用的个人登录，请使用设备授权。");
     if (login.device !== undefined) device = login.device;
     renderDevice();
