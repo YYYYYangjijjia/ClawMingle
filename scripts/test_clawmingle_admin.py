@@ -1020,7 +1020,9 @@ class TransactionTests(AdminFixture):
             finally:
                 os.close(descriptor)
         self.models_probe = probe
-        self.assertTrue(self.manager.check({'target': 'models'})['ok'])
+        result = self.manager.check({'target': 'models'})
+        self.assertTrue(result['ok'])
+        self.assertIn('不验证登录有效性', result['message'])
         self.assertEqual(probes, [True])
         self.assertEqual(self.actions, ['stop', 'start'])
         self.assertEqual(self.manager.state()['model_list_source'], 'live')

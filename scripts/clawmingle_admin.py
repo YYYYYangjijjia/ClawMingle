@@ -1299,7 +1299,7 @@ class Manager:
                 require(isinstance(value.get('models'), list) and value['models'], '模型目录为空。', 502)
                 provider = self.config.get('codex', {}).get('provider', 'openai')
                 save(self.config_path.parent / 'models-cache.json', json.dumps({'provider': provider, 'models': value['models']}))
-            message = '独立 Codex 连接正常，已刷新可用模型与思考强度；未发起回复。'
+            message = '已读取独立 Codex 的模型目录与思考强度；这不验证登录有效性，也未发起模型回复。'
         elif target == 'qq':
             from qq_smoke import load_credentials, http_json, API_BASE
             values = load_credentials(self.path('qq_credentials_file', str(self.config_path.parent / 'qq.env')))

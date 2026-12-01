@@ -676,7 +676,7 @@
     const expired = authenticated && Boolean(login.access_token_expired);
     text("#login-status-title", expired ? "访问凭据已过期" : authenticated ? "已保存机器人登录信息" : "机器人尚未登录");
     const loginLabel = login.kind === "api_key" ? " API Key" : login.kind === "chatgpt" ? "独立 ChatGPT 账号" : "独立账号";
-    text("#login-status-detail", expired ? "本地访问凭据已过期，Codex 会尝试刷新；若持续登录失败，请重新完成设备授权。" : authenticated ? `已保存${loginLabel}登录信息；实际可用性以模型调用或连接检查结果为准。` : "你可以使用已有登录，或为机器人完成一次设备授权。");
+    text("#login-status-detail", expired ? "本地访问凭据已过期，Codex 会尝试刷新；若持续登录失败，请重新完成设备授权。" : authenticated ? `已保存${loginLabel}登录信息；实际可用性以模型服务的验证和回复结果为准。` : "你可以使用已有登录，或为机器人完成一次设备授权。");
     badge("#login-badge", expired ? "需要刷新或重新授权" : authenticated ? "登录信息已保存" : "等待登录", authenticated && !expired ? "success" : "warning");
     text("#personal-available", login.personal_available ? "已找到可用于授权的个人登录。" : "暂未发现可复用的个人登录，请使用设备授权。");
     if (login.device !== undefined) device = login.device;
