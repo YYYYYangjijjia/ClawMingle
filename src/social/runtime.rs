@@ -504,6 +504,35 @@ struct BackendDidNotStop;
 struct GenerationDeadline;
 
 fn generation_failure_notice(error: &anyhow::Error) -> (&'static str, &'static str) {
+    if let Some(failure) =
+        error.downcast_ref::<crate::codex::app_server::service_failure::ServiceFailure>()
+    {
+        // The social entry deliberately has no raw stderr/debug logging.
+        // Keep a safe diagnostic even without a tracing subscriber.
+        eprintln!(
+            "ClawMingle model failure: category={} http_status={:?} native_code={}",
+            failure.kind, failure.http_status, failure.native_code
+        );
+        let notice = match failure.kind {
+            "model_authentication_required" => {
+                "模型账号的登录已失效或未完成，暂时不能生成回复。请在管理台的“Codex 登录”中重新授权；授权后再让我继续。"
+            }
+            "model_access_denied" => {
+                "模型服务拒绝了访问（403），这次未能生成回复。请检查账号权限和服务访问配置；稍后重试前先确认访问已恢复。"
+            }
+            "model_service_unavailable" | "model_connection_failed" => {
+                "连接模型服务时出了问题，这次未能生成回复。消息仍保留，连接恢复后可以让我继续。"
+            }
+            "model_context_limit" => {
+                "这次输入超过了模型的上下文限制，暂时未能完成回复。消息仍保留，需要缩减上下文后再继续。"
+            }
+            "model_request_rejected" => {
+                "模型服务没有接受这次请求，尚未完成回复。需要检查模型或请求配置后再继续。"
+            }
+            _ => "模型服务返回了错误，这次未能生成回复。消息仍保留，排查恢复后可以让我继续。",
+        };
+        return (failure.kind, notice);
+    }
     if error
         .downcast_ref::<crate::codex::app_server::admission::ModelFailure>()
         .is_some_and(|failure| failure.kind == "model_usage_limit")
@@ -1074,6 +1103,17 @@ fn reconcile_sticker_usage(
 mod sticker_delivery_tests {
     use super::*;
     use crate::model::social::{Bubble, OutputImage, RequestRecord, StickerOrigin};
+
+    #[test]
+    fn expired_model_login_is_actionable_without_raw_diagnostics() {
+        let failure = crate::codex::app_server::service_failure::ServiceFailure::from_native(&serde_json::json!({"codexErrorInfo":{"httpConnectionFailed":{"httpStatusCode":401}}, "message":"private diagnostic"})).unwrap();
+        let error = anyhow::Error::new(failure).context("execute reply");
+        let (code, notice) = generation_failure_notice(&error);
+        assert_eq!(code, "model_authentication_required");
+        assert!(notice.contains("重新授权"));
+        assert!(!notice.contains("private diagnostic"));
+        assert!(!notice.contains("稍后再试"));
+    }
 
     #[test]
     fn backend_rate_limit_is_explained_without_leaking_the_raw_error() {

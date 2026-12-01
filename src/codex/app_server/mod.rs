@@ -22,6 +22,7 @@ mod native_images;
 mod native_session;
 pub(crate) mod protocol;
 pub mod scoped_integrations;
+pub(crate) mod service_failure;
 pub(crate) mod session;
 pub(crate) mod social_tool_policy;
 mod social_tools;

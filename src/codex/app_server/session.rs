@@ -457,6 +457,7 @@ impl AppServerSession {
                 model_observer: input.model_observer.take(),
                 observer: input.observer.take(),
                 model_failure: None,
+                service_failure: None,
             };
             let outcome = runner.drive().await?;
 
@@ -488,6 +489,7 @@ impl AppServerSession {
                 TurnOutcome::Failed(msg) => Err(runner
                     .model_failure
                     .map(anyhow::Error::from)
+                    .or_else(|| runner.service_failure.map(anyhow::Error::from))
                     .unwrap_or_else(|| anyhow!("codex turn failed: {msg}"))),
             }
         }
@@ -1035,6 +1037,7 @@ struct TurnRunner<'a> {
     model_observer: Option<super::admission::ModelObserver>,
     observer: Option<super::TurnObserver>,
     model_failure: Option<super::admission::ModelFailure>,
+    service_failure: Option<super::service_failure::ServiceFailure>,
 }
 
 impl TurnRunner<'_> {
@@ -1330,8 +1333,19 @@ impl TurnRunner<'_> {
                 }
             }
         }
-        if !will_retry {
+        let service_failure = super::service_failure::ServiceFailure::from_native(error);
+        if let Some(service) = &service_failure {
+            tracing::warn!(
+                kind = service.kind,
+                native_code = service.native_code,
+                http_status = service.http_status,
+                will_retry,
+                "native model service failure observed"
+            );
+        }
+        if !will_retry && !error.is_null() {
             self.model_failure = failure;
+            self.service_failure = service_failure;
         }
     }
 
@@ -1709,6 +1723,7 @@ mod tests {
                 model_observer: None,
                 observer: None,
                 model_failure: None,
+                service_failure: None,
             };
             let error = timeout(INTERRUPT_WAIT + Duration::from_secs(2), runner.drive())
                 .await
@@ -1769,6 +1784,77 @@ mod tests {
             .final_agent_text_parts
             .push("unexpected second final answer".to_owned());
         assert!(social_response_text(&state).is_err());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn authentication_failure_survives_null_completion_without_rate_limit_pause() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let binary = dir.path().join("fake-server");
+        std::fs::write(
+            &binary,
+            r#"#!/bin/sh
+while IFS= read -r line; do :; done
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let transport = Arc::new(
+            super::super::transport::StdioTransport::spawn(
+                &binary,
+                dir.path(),
+                dir.path(),
+                None,
+                None,
+            )
+            .unwrap(),
+        );
+        let (sender, notifications) = broadcast::channel(4);
+        let (requests, _receiver) = mpsc::channel(4);
+        let (client, _exit) = JsonRpcClient::start(transport.clone(), sender, requests, None)
+            .await
+            .unwrap();
+        let admission = Arc::new(super::super::admission::Admission::default());
+        let permit = admission.try_acquire().unwrap();
+        let epoch = admission.epoch();
+        let mut runner = TurnRunner {
+            native: None,
+            tool_cancel: None,
+            client: client.clone(),
+            notifications,
+            thread_id: "fixture-thread".into(),
+            turn_id: "fixture-turn".into(),
+            state: TurnState::default(),
+            update_tx: None,
+            cancel_rx: None,
+            cancel_requested: false,
+            final_only: true,
+            steer_rx: None,
+            allow_long_wait: false,
+            steer_client_id: None,
+            steer_consumed: false,
+            steer_sequence: 0,
+            activity: crate::codex::app_server::activity::ActivityGate::default(),
+            model_observer: Some(permit.observer()),
+            observer: None,
+            model_failure: None,
+            service_failure: None,
+        };
+        let outcome = runner.handle_notification(Notification {
+            method: method::ERROR.into(),
+            params: serde_json::json!({"error":{"codexErrorInfo":{"httpConnectionFailed":{"httpStatusCode":401}},"message":"private upstream body"},"willRetry":false}),
+        }).await;
+        assert!(matches!(outcome, Some(TurnOutcome::Failed(_))));
+        runner.observe_model_error(&JsonValue::Null, false);
+        assert_eq!(
+            runner.service_failure.as_ref().unwrap().kind,
+            "model_authentication_required"
+        );
+        assert!(runner.model_failure.is_none());
+        assert_eq!(admission.epoch(), epoch);
+        assert!(admission.available());
+        client.shutdown("fixture_complete").await;
     }
 
     #[cfg(unix)]
@@ -1881,6 +1967,7 @@ while IFS= read -r next; do :; done
             model_observer: None,
             observer: Some(observer),
             model_failure: None,
+            service_failure: None,
         };
         let result = timeout(Duration::from_secs(3), runner.drive())
             .await
