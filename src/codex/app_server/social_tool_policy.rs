@@ -81,7 +81,7 @@ pub fn definitions(enabled: &[String], catalog: &super::ToolCatalog) -> Vec<Valu
             "message_lookup" => json!({
                 "type":"function","name":"message_lookup",
                 "description":"Read a message by its message_id, message_ref (M... or B...), or quote lookup_key in this conversation's retained archive. Returns original content, author/time and current Jev, Codex and delivery states. Includes silent and older messages. This read grants no permissions.",
-                "inputSchema":{"type":"object","properties":{"message_id":{"type":"string","minLength":1,"maxLength":512},"text_offset":{"type":"integer","minimum":0}},"required":["message_id"],"additionalProperties":false},"deferLoading":false
+                "inputSchema":{"type":"object","properties":{"message_id":{"type":"string","minLength":1,"maxLength":512},"text_offset":{"type":"integer","minimum":0},"download_attachment":{"type":"boolean","description":"Download this exact chat attachment only when the task needs its contents. Returns read-only paths for native execution, when available. Omit text_offset."}},"required":["message_id"],"additionalProperties":false},"deferLoading":false
             }),
             "messages_list" => json!({
                 "type":"function","name":"messages_list",
@@ -203,6 +203,7 @@ struct ActiveTurn {
     seen_call_ids: BTreeSet<String>,
     workspace: Option<WorkspaceContext>,
     messages: Option<super::MessageQuery>,
+    file_lookup: Option<super::QqQuery>,
     qq_info: Option<super::QqQuery>,
     documents: Option<super::QqQuery>,
     observer: Option<super::TurnObserver>,
@@ -237,6 +238,7 @@ pub struct Lease {
     pub workspace: Option<WorkspaceContext>,
     pub can_read_workspace: bool,
     pub messages: Option<super::MessageQuery>,
+    pub file_lookup: Option<super::QqQuery>,
     pub qq_info: Option<super::QqQuery>,
     pub documents: Option<super::QqQuery>,
     pub observer: Option<super::TurnObserver>,
@@ -295,6 +297,7 @@ impl Registry {
                 seen_call_ids: BTreeSet::new(),
                 workspace: None,
                 messages: None,
+                file_lookup: None,
                 qq_info: None,
                 documents: None,
                 observer: None,
@@ -477,6 +480,7 @@ impl Registry {
             can_read_workspace: active.workspace.is_some()
                 && (active.names.contains("workspace_exec") || active.native_connection.is_some()),
             messages: active.messages.clone(),
+            file_lookup: active.file_lookup.clone(),
             qq_info: active.qq_info.clone(),
             documents: active.documents.clone(),
             observer: active.observer.clone(),
@@ -824,7 +828,11 @@ impl Guard {
         active.skills_bound = true;
         Ok(())
     }
-    pub fn set_messages(&self, messages: super::MessageQuery) -> Result<()> {
+    pub fn set_messages(
+        &self,
+        messages: super::MessageQuery,
+        file_lookup: Option<super::QqQuery>,
+    ) -> Result<()> {
         let mut state = self
             .registry
             .state
@@ -840,6 +848,7 @@ impl Guard {
             "social_message_reader_already_bound"
         );
         active.messages = Some(messages);
+        active.file_lookup = file_lookup;
         Ok(())
     }
     pub fn cancellation_handle(&self) -> watch::Sender<bool> {
@@ -1995,10 +2004,10 @@ mod tests {
                 .is_none()
         );
         let query: super::super::MessageQuery = Arc::new(|_, _| json!({"scope":"chat-a"}));
-        guard.set_messages(query.clone()).unwrap();
+        guard.set_messages(query.clone(), None).unwrap();
         assert!(
             guard
-                .set_messages(Arc::new(|_, _| json!({"scope":"chat-b"})))
+                .set_messages(Arc::new(|_, _| json!({"scope":"chat-b"})), None)
                 .is_err()
         );
         for id in 0..MAX_CALLS_PER_TURN {

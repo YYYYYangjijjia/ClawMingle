@@ -43,6 +43,7 @@ const PART_FINISH_RETRYABLE_CODE: i64 = 40093001;
 const PART_FINISH_RETRYABLE_INTERVAL: Duration = Duration::from_secs(1);
 const DEFAULT_PART_FINISH_RETRY_TIMEOUT: Duration = Duration::from_secs(2 * 60);
 pub const MAX_PASSIVE_IMAGE_BYTES: usize = 2 * 1024 * 1024;
+pub(crate) const MAX_PASSIVE_FILE_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Debug, Clone)]
 pub struct QqApiClient {
@@ -623,7 +624,7 @@ impl QqApiClient {
         file_name: &str,
     ) -> std::result::Result<UploadedImage, ImageUploadError> {
         if bytes.is_empty()
-            || bytes.len() > MAX_PASSIVE_IMAGE_BYTES
+            || bytes.len() > MAX_PASSIVE_FILE_BYTES
             || file_name.is_empty()
             || file_name.chars().count() > 128
             || file_name.chars().any(char::is_control)

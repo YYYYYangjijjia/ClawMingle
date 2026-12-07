@@ -222,3 +222,23 @@ Recycling a host-managed document now also attempts to remove its native QQ grou
 For ordinary `doc` content writes, the host separately saves a native version named **来自 ClawMingle**, visible in **修订记录 → 已保存版本**. The content result is journaled first, so a failed or uncertain source checkpoint cannot cause content to be replayed. `checkpoint_status(file_id, source_operation_id)` only reconciles an existing checkpoint journal; it cannot create a missing old marker or replay content. `native_source_checkpoint.status=confirmed` identifies a read-back verified saved version; it does not change the automatic revision author and does not prove that simultaneous human edits are absent. Existing historical versions are not retroactively labelled.
 
 Smartcanvas's native history panel does not display saved-version aliases, even though its version API accepts them. Source checkpoints therefore remain restricted to verified ordinary documents. Other types report this limitation. Distinguishing human and bot authors consistently across all types requires a dedicated Tencent Docs account; the operator chose to switch accounts later. This release preserves the existing login and permissions.
+
+## 从聊天附件读取和交付文件
+
+- QQ 聊天中直接上传的普通附件，若收到受支持的 QQ 下载地址，可在当前任务中读取。
+  Codex 根据消息、引用、发送者和文件名判断用户指的是哪份文件。可用 `messages_list`
+  搜索旧文件，用 `message_lookup` 的 `download_attachment=true` 按消息编号下载所需内容。
+  查找文件名和查看消息元数据不会下载文件。
+- 下载集中存放在 `data_dir/qq-file-downloads/`，每次执行创建独立私有子目录，
+  正常结束或取消会清理。若进程异常退出，可在 ClawMingle 停止时统一清理该目录的残留。
+  单轮下载总计最多 96 MiB。文件在本轮隔离执行环境里只读，模型只收到文件名、消息引用和路径。
+  若 QQ 缺少地址、链接失效或服务拒绝，机器人会说明原因。对于早期只记录了类型的消息，
+  可重新发送聊天附件或提供绑定目录中的在线文档。
+- PDF 内嵌文字可用隔离执行环境里的 `pdftotext` 提取。Ubuntu 主机可安装
+  `poppler-utils`，隔离执行环境会使用现有的只读系统工具。扫描件需要另行识别图像。
+- 结果可用 QQ 消息附件交付，每份最多 8 MiB、每轮最多两份，并遵守 QQ 回复和上传权限。
+  支持的在线成果也可写入已绑定的腾讯文档目录，再发送链接。
+- QQ 开放平台的富媒体接口负责发送消息附件。只在 QQ「群文件」页存在、群聊天中没有
+  可下载消息记录的文件，需要另一个已授权的目录读取入口。目前可直接查询已绑定的腾讯文档目录。
+
+附件字段参见 [腾讯 QQ 机器人 SDK](https://github.com/tencent-connect/qqbot-agent-sdk/blob/main/src/qqbot_agent_sdk/dto.py)。

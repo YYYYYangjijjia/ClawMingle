@@ -53,7 +53,14 @@ impl MediaStore {
                     name.chars().count() <= 128 && !name.contains('\\'),
                     "output_file_name_invalid"
                 );
-                Ok((name.to_owned(), read_workspace_bytes(workspace, path)?))
+                Ok((
+                    name.to_owned(),
+                    read_workspace_bytes_with_limit(
+                        workspace,
+                        path,
+                        crate::qq::api::MAX_PASSIVE_FILE_BYTES,
+                    )?,
+                ))
             })
             .collect::<Result<Vec<_>>>()?;
         let _lock = self.lock()?;
@@ -99,8 +106,8 @@ impl MediaStore {
             .read(true)
             .custom_flags(NOFOLLOW | NONBLOCK)
             .open(fd_child(&directory, &asset.file))?;
-        private_regular(&file, MAX_IMAGE_BYTES as u64)?;
-        let bytes = read_bounded(file)?;
+        private_regular(&file, crate::qq::api::MAX_PASSIVE_FILE_BYTES as u64)?;
+        let bytes = read_with_limit(file, crate::qq::api::MAX_PASSIVE_FILE_BYTES)?;
         ensure!(
             bytes.len() as u64 == asset.bytes,
             "output_file_snapshot_invalid"
@@ -601,10 +608,13 @@ fn private_regular(file: &File, maximum: u64) -> Result<()> {
 }
 
 fn read_bounded(file: File) -> Result<Vec<u8>> {
+    read_with_limit(file, MAX_IMAGE_BYTES)
+}
+
+fn read_with_limit(file: File, limit: usize) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
-    file.take(MAX_IMAGE_BYTES as u64 + 1)
-        .read_to_end(&mut bytes)?;
-    ensure!(bytes.len() <= MAX_IMAGE_BYTES, "output_image_too_large");
+    file.take(limit as u64 + 1).read_to_end(&mut bytes)?;
+    ensure!(bytes.len() <= limit, "media_file_too_large");
     Ok(bytes)
 }
 
@@ -630,6 +640,10 @@ fn read_workspace_image(workspace: &Path, value: &str) -> Result<(&'static str, 
 }
 
 pub(super) fn read_workspace_bytes(workspace: &Path, value: &str) -> Result<Vec<u8>> {
+    read_workspace_bytes_with_limit(workspace, value, MAX_IMAGE_BYTES)
+}
+
+fn read_workspace_bytes_with_limit(workspace: &Path, value: &str, limit: usize) -> Result<Vec<u8>> {
     ensure!(
         !value.is_empty() && value.len() <= 512 && !value.chars().any(char::is_control),
         "output_image_path_invalid"
@@ -670,10 +684,10 @@ pub(super) fn read_workspace_bytes(workspace: &Path, value: &str) -> Result<Vec<
         metadata.is_file()
             && metadata.nlink() == 1
             && metadata.uid() == std::fs::metadata("/proc/self")?.uid()
-            && metadata.len() <= MAX_IMAGE_BYTES as u64,
+            && metadata.len() <= limit as u64,
         "output_image_file_invalid"
     );
-    read_bounded(file)
+    read_with_limit(file, limit)
 }
 
 /// Bounded latest-image batch for this conversation, available to explicit
@@ -933,6 +947,18 @@ mod tests {
         );
         let other = MediaStore::new(root.path(), &format!("p_{}", "b".repeat(40))).unwrap();
         assert!(other.read(&images[0]).is_err());
+    }
+
+    #[test]
+    fn four_mib_ordinary_output_uses_file_limit_without_raising_image_limit() {
+        let (_root, workspace, store) = setup();
+        let data = vec![b'a'; 4 * 1024 * 1024];
+        std::fs::write(workspace.join("result.pdf"), &data).unwrap();
+        let output = store
+            .snapshot_files(&workspace, &["result.pdf".into()])
+            .unwrap();
+        assert_eq!(store.read_file(&output[0]).unwrap(), data);
+        assert!(read_workspace_bytes(&workspace, "result.pdf").is_err());
     }
 
     #[test]

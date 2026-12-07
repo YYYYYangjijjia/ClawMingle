@@ -170,12 +170,20 @@ pub fn describe(item: &Item, state: &GroupState, reader: Option<&HistoryReader>)
             let routed = request
                 .as_ref()
                 .is_some_and(|r| !r.control && r.source_seqs.contains(&record.seq));
-            Ok(
-                json!({"message_ref":format!("M{}",record.seq),"message_id":record.message.id,"kind":"incoming_message",
+            let mut value = json!({"message_ref":format!("M{}",record.seq),"message_id":record.message.id,"kind":"incoming_message",
                 "sender":{"kind":"human","speaker":super::state::participant_alias(&record.message.author_id),"display_name":record.message.author_name},
                 "timestamp":time((record.message.timestamp_ms!=0).then_some(record.message.timestamp_ms),record.message.time_source),
-                "processing":{"decision":decision(record),"routed_as_request":routed,"request":request.as_ref().map(|r|progress(r,record.applied_revision,routed))}}),
-            )
+                "processing":{"decision":decision(record),"routed_as_request":routed,"request":request.as_ref().map(|r|progress(r,record.applied_revision,routed))}});
+            if super::file_inputs::is_file(record) {
+                value["file_attachments"] = if record.message.files.is_empty() {
+                    json!([{"download_address_present":false}])
+                } else {
+                    json!(record.message.files.iter().map(|file| json!({
+                        "filename":file.filename,"download_address_present":!file.url.is_empty()
+                    })).collect::<Vec<_>>())
+                };
+            }
+            Ok(value)
         }
         Item::Bot {
             request_id,
@@ -296,6 +304,8 @@ struct LookupArgs {
     message_id: String,
     #[serde(default)]
     text_offset: usize,
+    #[serde(default, rename = "download_attachment")]
+    _download_attachment: bool,
 }
 #[derive(Deserialize)]
 #[serde(default, deny_unknown_fields)]

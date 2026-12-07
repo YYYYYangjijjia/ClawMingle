@@ -32,7 +32,7 @@ impl Review {
             .collect();
         let messages: Vec<_> = state.messages.iter().filter(|m| m.seq >= state.context_start_seq)
             .rev().take(24).collect::<Vec<_>>().into_iter().rev().map(|m| json!({
-                "seq":m.seq,"speaker":participant_alias(&m.message.author_id),
+                "seq":m.seq,"speaker":participant_alias(&m.message.author_id),"has_file":crate::social::file_inputs::is_file(m),
                 "text":m.message.text.chars().take(600).collect::<String>(),
                 "text_truncated":m.message.text.chars().count()>600,
                 "timestamp_ms":m.message.timestamp_ms,"at_bot":m.message.at_bot,
@@ -45,7 +45,7 @@ impl Review {
                 "optional":crate::social::traffic::optional_chat(state,r),
                 "age_ms":now.saturating_sub(r.updated_at_ms),
                 "sources":r.source_seqs.iter().filter_map(|s|state.record(*s).ok()).map(|m| json!({
-                    "seq":m.seq,"speaker":participant_alias(&m.message.author_id),
+                    "seq":m.seq,"speaker":participant_alias(&m.message.author_id),"has_file":crate::social::file_inputs::is_file(m),
                     "text":m.message.text.chars().take(2000).collect::<String>(),
                     "truncated":m.message.text.chars().count()>2000,
                     "quotes":crate::social::quotes::projection_with_history(&m.message.quotes,500,state,None),

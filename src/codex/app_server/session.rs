@@ -290,7 +290,7 @@ impl AppServerSession {
                 guard.set_workspace(self.supervisor.validate_tool_workspace(workspace)?)?;
             }
             if let (Some(guard), Some(messages)) = (&tools_guard, &input.messages) {
-                guard.set_messages(messages.clone())?;
+                guard.set_messages(messages.clone(), input.file_lookup.clone())?;
             }
             if let Some(guard) = &tools_guard {
                 if native.is_some() && self.supervisor.is_task_worker() {

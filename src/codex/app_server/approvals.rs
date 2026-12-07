@@ -302,7 +302,24 @@ impl ApprovalBroker {
             }
             if let Ok(_slot) = SOCIAL_TOOL_SLOTS.try_acquire() {
                 let arguments = call.arguments.to_string();
-                if matches!(
+                if call.tool == "message_lookup"
+                    && call.arguments["download_attachment"].as_bool() == Some(true)
+                {
+                    let mut cancelled = lease.cancelled;
+                    let stopped = serde_json::json!({"ok":false,"error":{"code":"cancelled"}});
+                    match lease.file_lookup {
+                        Some(query) if !*cancelled.borrow() => {
+                            tokio::select! { biased;
+                                _=cancelled.changed()=>stopped,
+                                result=query(arguments)=>result,
+                            }
+                        }
+                        Some(_) => stopped,
+                        None => {
+                            serde_json::json!({"ok":false,"error":{"code":"file_lookup_not_enabled"}})
+                        }
+                    }
+                } else if matches!(
                     call.tool.as_str(),
                     "message_lookup" | "messages_list" | "tasks_manage" | "memory_manage"
                 ) {

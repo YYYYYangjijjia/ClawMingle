@@ -762,6 +762,7 @@ fn normalize(event: &GroupMessageEvent, state: &GroupState) -> Result<ChatMessag
                 content_type: a.content_type.clone(),
             })
             .collect(),
+        files: super::file_inputs::from_wire(&event.attachments),
         voices: super::voice::from_group(event),
     })
 }
@@ -806,6 +807,7 @@ fn normalize_private(event: &C2CMessageEvent, state: &GroupState) -> ChatMessage
                 content_type: a.content_type.clone(),
             })
             .collect(),
+        files: super::file_inputs::from_wire(&event.attachments),
         voices: super::voice::from_private(event),
         reference_idx: event.message_scene.as_ref().and_then(|s| s.msg_idx.clone()),
         ..Default::default()

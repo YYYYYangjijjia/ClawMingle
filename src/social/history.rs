@@ -559,6 +559,15 @@ fn searchable(record: &MessageRecord) -> String {
         }
     }
     let mut text = record.message.text.clone();
+    for name in record
+        .message
+        .files
+        .iter()
+        .filter_map(|f| f.filename.as_deref())
+    {
+        text.push('\n');
+        text.push_str(name);
+    }
     for voice in &record.message.voices {
         if let Some(transcript) = &voice.transcript {
             text.push('\n');

@@ -200,12 +200,18 @@ impl Coordinator {
                 .get(id)
                 .is_some_and(|r| r.status == RequestStatus::Queued)
         });
-        if !fresh(&state.requests[&first]) {
+        if !fresh(&state.requests[&first])
+            || super::file_inputs::has_attachment_source(state, first)
+        {
             return Plan::Single;
         }
         let candidates: Vec<_> = std::iter::once(first)
             .chain(state.requests.keys().copied().filter(|id| *id != first))
-            .filter(|id| ready(*id) && fresh(&state.requests[id]))
+            .filter(|id| {
+                ready(*id)
+                    && fresh(&state.requests[id])
+                    && !super::file_inputs::has_attachment_source(state, *id)
+            })
             .take(16)
             .collect();
         let valid = |id: &u64| self.valid(state, *id, config, epoch, now);

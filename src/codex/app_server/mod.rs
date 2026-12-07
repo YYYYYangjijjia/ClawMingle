@@ -106,6 +106,9 @@ pub struct SocialTurnInput {
     pub model_observer: Option<admission::ModelObserver>,
     pub observer: Option<TurnObserver>,
     pub images: Vec<String>,
+    /// Host-prepared files mounted read-only for this execution only.
+    pub file_inputs: Option<Arc<tempfile::TempDir>>,
+    pub file_lookup: Option<QqQuery>,
     pub tools: Vec<String>,
     pub tool_catalog: ToolCatalog,
     pub workspace: Option<std::path::PathBuf>,
@@ -126,6 +129,16 @@ pub struct SocialTurnInput {
     pub skill_packages: Vec<std::path::PathBuf>,
     pub stickers: Option<StickerQuery>,
 }
+pub(crate) fn file_input_mount(directory: &std::path::Path) -> String {
+    format!(
+        "/qq-file-input/{}",
+        directory
+            .file_name()
+            .expect("temporary name")
+            .to_string_lossy()
+    )
+}
+
 impl SocialTurnInput {
     pub const TOOL_NAMES: &'static [&'static str] = social_tool_policy::DEFAULT_NAMES;
     pub fn validate_tools(names: &[String]) -> Result<()> {

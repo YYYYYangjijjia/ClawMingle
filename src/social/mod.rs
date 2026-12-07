@@ -12,6 +12,7 @@ mod context_input;
 mod control;
 mod dispatch;
 pub(crate) mod documents;
+mod file_inputs;
 mod input_budget;
 mod input_observation;
 pub use documents::admin_operation as documents_admin_operation;

@@ -643,6 +643,9 @@ pub(super) async fn group_worker(
                         let qq_info=Some(crate::social::qq_info::query(qq.clone(),target.private(),target.id().to_owned(),&state));
                         let documents=(!target.private() && (!effective.input_policy.conditional || tools.iter().any(|name|name=="group_documents"))).then(||crate::social::documents::query(&effective,target.id(),id));
                         let images=crate::social::image_inputs::collect(&state,id,&effective)?;
+                        let file_downloads=(tools.iter().any(|name|name=="workspace_exec")
+                            && tools.iter().any(|name|name=="message_lookup"))
+                            .then(||crate::social::file_inputs::prepare(&effective.data_dir,history.clone()));
                         let (bridge,steer_rx)=crate::social::steer::Steering::new(&effective,&images)?;steering=Some(bridge.with_context(state.next_seq.saturating_sub(1)));
                         let workspace=Some(target.workspace(&config)?);
                         let mut schema=bubble_schema(&crate::social::interaction::reply_config(&effective,effective.interactions.enabled));
@@ -667,6 +670,18 @@ pub(super) async fn group_worker(
                                 result=crate::social::image_inputs::prepare(&images,&media,workspace.as_deref().expect("conversation workspace"))=>result?,
                             };
                             let mut request=request;
+                            let (file_inputs,file_lookup)=match file_downloads {
+                                Some(Ok((directory,query)))=>{
+                                    request.prompt.push_str("\n\n");
+                                    request.prompt.push_str(crate::social::file_inputs::POLICY);
+                                    (Some(directory),Some(query))
+                                }
+                                Some(Err(_))=>{
+                                    tracing::warn!("QQ file download directory unavailable");
+                                    (None,None)
+                                }
+                                None=>(None,None),
+                            };
                             crate::social::image_inputs::add_provenance(&mut image_bindings,&quote_state)?;
                             let sticker_inputs=crate::social::sticker_agent::bind(&data,&image_bindings,&quote_state);
                             if generation_config.stickers.enabled {
@@ -716,7 +731,7 @@ pub(super) async fn group_worker(
                                     else if name=="memory_manage" {crate::social::memory_agent::tool(&history,&task_permissions,&task_target,task_private,id,args)}
                                     else{crate::social::message_context::tool(&history,name,args)}
                                 }) as crate::codex::app_server::MessageQuery);
-                                let result=codex.execute_social_with_input(request,schema,crate::codex::app_server::SocialTurnInput{tool_catalog:crate::social::tool_catalog::catalog_for(&generation_config).clone(),admission:Some(model_permit),model_observer:None,observer,images:visual_data,tools,workspace:workspace.clone(),messages,qq_info,documents,skill_packages,integrations,stickers:sticker_query,steer:Some(steer_rx),allow_long_wait:generation_config.interactions.enabled && generation_config.interactions.long_timeout_seconds==0,interaction,identity,group_profile,persona,tool_calls:generation_config.interactions.enabled.then_some(generation_config.interactions.tool_calls),workspace_timeout_seconds:generation_config.interactions.enabled.then_some(generation_config.interactions.workspace_timeout_seconds)},Some(main_rx),Some(turn_updates)).await?;
+                                let result=codex.execute_social_with_input(request,schema,crate::codex::app_server::SocialTurnInput{tool_catalog:crate::social::tool_catalog::catalog_for(&generation_config).clone(),admission:Some(model_permit),model_observer:None,observer,images:visual_data,file_inputs,file_lookup,tools,workspace:workspace.clone(),messages,qq_info,documents,skill_packages,integrations,stickers:sticker_query,steer:Some(steer_rx),allow_long_wait:generation_config.interactions.enabled && generation_config.interactions.long_timeout_seconds==0,interaction,identity,group_profile,persona,tool_calls:generation_config.interactions.enabled.then_some(generation_config.interactions.tool_calls),workspace_timeout_seconds:generation_config.interactions.enabled.then_some(generation_config.interactions.workspace_timeout_seconds)},Some(main_rx),Some(turn_updates)).await?;
                                 ensure!(result.generated_images.is_empty(),"shared_image_generation_disallowed");
                                 let mut generated_images=Vec::new();
                                 let reply_config=crate::social::interaction::reply_config(&generation_config,*budget_rx.borrow());

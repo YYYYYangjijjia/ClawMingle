@@ -18,6 +18,7 @@ pub(super) struct NativeSession {
     hooks: Option<Arc<super::isolation::HookMounts>>,
     hook_state: Option<Value>,
     agent_context: Option<super::native_agent_context::AgentContext>,
+    file_inputs: Option<std::sync::Arc<tempfile::TempDir>>,
 }
 
 impl NativeSession {
@@ -60,8 +61,14 @@ impl NativeSession {
             .transpose()?;
         let hooks = supervisor.task_hooks();
         let agent_context = super::native_agent_context::AgentContext::prepare(&input.images)?;
+        let file_inputs = input.file_inputs.take();
         let environment = NativeEnvironmentGuard::start(&config, workspace, &skills, |cmd| {
             agent_context.append_mounts(cmd);
+            if let Some(files) = &file_inputs {
+                cmd.arg("--ro-bind")
+                    .arg(files.path())
+                    .arg(super::file_input_mount(files.path()));
+            }
             if let Some(node) = &node {
                 cmd.arg("--ro-bind").arg(node).arg("/runtime/node");
             }
@@ -104,6 +111,7 @@ impl NativeSession {
             hooks,
             hook_state,
             agent_context: Some(agent_context),
+            file_inputs,
         }))
     }
 
@@ -203,6 +211,7 @@ impl NativeSession {
             browser.shutdown().await;
         }
         self.agent_context.take();
+        self.file_inputs.take();
         result
     }
 }
@@ -214,6 +223,7 @@ impl Drop for NativeSession {
         let browser = self.browser.take();
         let hooks = self.hooks.take();
         let agent_context = self.agent_context.take();
+        let file_inputs = self.file_inputs.take();
         if worker.is_none() && environment.is_none() && browser.is_none() {
             return;
         }
@@ -233,6 +243,7 @@ impl Drop for NativeSession {
             }
             drop(hooks);
             drop(agent_context);
+            drop(file_inputs);
         });
     }
 }

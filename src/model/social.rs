@@ -77,6 +77,16 @@ pub struct ChatMessage {
     /// QQ ASR is reference text, never an original-text command or permission.
     #[serde(default)]
     pub voices: Vec<VoiceInput>,
+    /// Signed QQ transport metadata. Never serialize to a model projection.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<FileAttachment>,
+}
+
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FileAttachment {
+    pub url: String,
+    pub filename: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
