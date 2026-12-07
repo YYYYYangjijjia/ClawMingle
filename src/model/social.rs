@@ -32,6 +32,8 @@ pub struct Quote {
     pub attachment_kinds: Vec<String>,
     pub images: Vec<ImageAttachment>,
     pub voices: Vec<VoiceInput>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<FileAttachment>,
     pub parts: Vec<Quote>,
     pub truncated: bool,
     /// Application-owned snapshots recovered using this chat's sent ACK only.
@@ -87,6 +89,16 @@ pub struct ChatMessage {
 pub struct FileAttachment {
     pub url: String,
     pub filename: Option<String>,
+    /// Why an inbound event could not supply an approved address; old records omit this.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub address_issue: Option<FileAddressIssue>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FileAddressIssue {
+    Missing,
+    Unsupported,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

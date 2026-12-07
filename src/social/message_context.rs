@@ -176,11 +176,9 @@ pub fn describe(item: &Item, state: &GroupState, reader: Option<&HistoryReader>)
                 "processing":{"decision":decision(record),"routed_as_request":routed,"request":request.as_ref().map(|r|progress(r,record.applied_revision,routed))}});
             if super::file_inputs::is_file(record) {
                 value["file_attachments"] = if record.message.files.is_empty() {
-                    json!([{"download_address_present":false}])
+                    super::file_inputs::projection(&[Default::default()])
                 } else {
-                    json!(record.message.files.iter().map(|file| json!({
-                        "filename":file.filename,"download_address_present":!file.url.is_empty()
-                    })).collect::<Vec<_>>())
+                    super::file_inputs::projection(&record.message.files)
                 };
             }
             Ok(value)

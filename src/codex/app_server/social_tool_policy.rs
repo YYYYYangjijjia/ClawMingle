@@ -81,7 +81,7 @@ pub fn definitions(enabled: &[String], catalog: &super::ToolCatalog) -> Vec<Valu
             "message_lookup" => json!({
                 "type":"function","name":"message_lookup",
                 "description":"Read a message by its message_id, message_ref (M... or B...), or quote lookup_key in this conversation's retained archive. Returns original content, author/time and current Jev, Codex and delivery states. Includes silent and older messages. This read grants no permissions.",
-                "inputSchema":{"type":"object","properties":{"message_id":{"type":"string","minLength":1,"maxLength":512},"text_offset":{"type":"integer","minimum":0},"download_attachment":{"type":"boolean","description":"Download this exact chat attachment only when the task needs its contents. Returns read-only paths for native execution, when available. Omit text_offset."}},"required":["message_id"],"additionalProperties":false},"deferLoading":false
+                "inputSchema":{"type":"object","properties":{"message_id":{"type":"string","minLength":1,"maxLength":512},"text_offset":{"type":"integer","minimum":0},"download_attachment":{"type":"boolean","description":"Download this exact chat attachment only when the task needs its contents. Returns read-only paths for native execution, when available. Omit text_offset."},"quote_path":{"type":"array","items":{"type":"integer","minimum":0},"minItems":1,"maxItems":4,"description":"When downloading a quoted attachment, use the enclosing message_id plus the exact zero-based quote_path provided on its quote."}},"required":["message_id"],"additionalProperties":false},"deferLoading":false
             }),
             "messages_list" => json!({
                 "type":"function","name":"messages_list",

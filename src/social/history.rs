@@ -549,6 +549,14 @@ fn searchable(record: &MessageRecord) -> String {
             *remaining -= 1;
             text.push('\n');
             text.push_str(&quote.text);
+            for name in quote
+                .files
+                .iter()
+                .filter_map(|file| file.filename.as_deref())
+            {
+                text.push('\n');
+                text.push_str(name);
+            }
             for voice in &quote.voices {
                 if let Some(transcript) = &voice.transcript {
                     text.push('\n');
