@@ -30,7 +30,12 @@ pub(super) async fn group_worker(
     };
     let store = Store::new(&data_dir, target.id())?;
     let history = store.history.clone();
-    let tasks = crate::social::tasks::TaskStore::new(&config, target.private(), target.id())?;
+    let tasks = crate::social::tasks::TaskStore::new(
+        &config,
+        target.private(),
+        target.id(),
+        history.clone(),
+    )?;
     tasks.recover(chrono::Utc::now().timestamp_millis())?;
     let mut state = store.load()?;
     if !crate::social::persona_styles::references_available(
@@ -365,10 +370,19 @@ pub(super) async fn group_worker(
                     if chat_idle&&scheduled.is_none()&&proactive.is_none()&&memory_scanning.is_none()&&sticker_scanning.is_none()&&Instant::now()>=next_send {
                         let now=chrono::Utc::now().timestamp_millis();
                         if let Some(run)=tasks.take_delivery(&config,now)? {
-                            let qq=qq.clone();let target=target.clone();let text=run.output.clone().expect("ready output");
+                            let qq=qq.clone();let target=target.clone();let (text,style)=run.outgoing()?;
                             let sequence=run.delivery_sequence.ok_or_else(||anyhow::anyhow!("task_message_sequence_missing"))?;
                             proactive_run=Some(run.id);
-                            proactive=Some(Job::spawn(async move{qq.send_proactive_text(if target.private(){crate::qq::message_content::MessageScope::Private}else{crate::qq::message_content::MessageScope::Group},target.id(),sequence,&text).await}));
+                            proactive=Some(Job::spawn(async move{
+                                qq.send_proactive_message(
+                                    if target.private(){crate::qq::message_content::MessageScope::Private}else{crate::qq::message_content::MessageScope::Group},
+                                    target.id(),
+                                    sequence,
+                                    crate::qq::message_content::PassiveMessage {
+                                        text:&text,style,help_buttons:false,command_buttons:&[],reference_idx:None
+                                    }
+                                ).await
+                            }));
                         }else if let Ok(slot)=SCHEDULED_SLOTS.try_acquire() {
                             let model_permit = if tasks.has_due_work(&config,now)? { codex.try_social_admission() } else { None };
                             if let Some((job,run))=tasks.claim_with_model_admission(&config,now,model_permit.is_some())? {
@@ -389,12 +403,13 @@ pub(super) async fn group_worker(
                                 scheduled_integrations=Some(integrations.revocation_handle());
                                 let integrations=Some(integrations);
                                 let tools=effective.enabled_tools.clone();let workspace=Some(target.workspace(&config)?);let history=history.clone();let codex=codex.clone();let deadline=Duration::from_secs(config.codex.turn_timeout_seconds);
+                                let max_body_chars=run.max_body_chars();
                                 let(cancel_tx,cancel_rx)=oneshot::channel();scheduled_cancel=Some(cancel_tx);scheduled_run=Some(run.id);
                                 scheduled=Some(Job::spawn(async move {
                                     let _slot=slot;
                                     let (backend_cancel,backend_rx)=oneshot::channel();
                                     let messages=Some(Arc::new(move|name:&str,args:&str|crate::social::message_context::tool(&history,name,args)) as crate::codex::app_server::MessageQuery);
-                                    let schema=json!({"type":"object","properties":{"text":{"type":"string","minLength":1,"maxLength":4000}},"required":["text"],"additionalProperties":false});
+                                    let schema=json!({"type":"object","properties":{"text":{"type":"string","minLength":1,"maxLength":max_body_chars}},"required":["text"],"additionalProperties":false});
                                     let execution=async{let result=codex.execute_social_with_input(request,schema,crate::codex::app_server::SocialTurnInput{tool_catalog:crate::social::tool_catalog::catalog().clone(),admission:model_permit,tools,workspace,messages,qq_info,skill_packages,integrations,..Default::default()},Some(backend_rx),None).await?;let value:Value=serde_json::from_str(&result.text)?;Ok(value.get("text").and_then(Value::as_str).ok_or_else(||anyhow::anyhow!("task_output_invalid"))?.to_owned())};
                                     bounded_execution(execution,cancel_rx,backend_cancel,deadline,Duration::from_secs(10)).await
                                 }));

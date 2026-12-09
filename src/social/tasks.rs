@@ -12,11 +12,13 @@ use sha1::{Digest, Sha1};
 
 use super::{
     config::{SocialConfig, private_read_limit},
+    history::History,
+    mentions,
     store::private_directory,
 };
 use crate::{
     model::cron::CronKind,
-    qq::{GroupMessageAck, GroupSendError},
+    qq::{GroupMessageAck, GroupSendError, message_content::OutboundStyle},
     util::fs::atomic_write,
 };
 
@@ -110,6 +112,8 @@ pub(super) struct ScheduledJob {
     pub owner: String,
     pub kind: String,
     pub content: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    mentioned_user_ids: Vec<String>,
     pub schedule: Schedule,
     pub next_due_ms: Option<i64>,
     pub paused: bool,
@@ -140,6 +144,8 @@ pub(super) struct Run {
     pub due_ms: i64,
     pub status: Status,
     pub output: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mentioned_user_ids: Vec<String>,
     pub error: Option<String>,
     pub ack_id: Option<String>,
     #[serde(default)]
@@ -156,6 +162,27 @@ pub(super) struct Run {
     archive_fingerprint: Option<String>,
     pub trigger: String,
     pub updated_at_ms: i64,
+}
+
+impl Run {
+    pub fn max_body_chars(&self) -> usize {
+        max_body_chars(&self.mentioned_user_ids)
+    }
+
+    pub fn outgoing(&self) -> Result<(String, OutboundStyle)> {
+        let text = self
+            .output
+            .as_deref()
+            .ok_or_else(|| anyhow::anyhow!("task_output_missing"))?;
+        if self.mentioned_user_ids.is_empty() {
+            Ok((text.to_owned(), OutboundStyle::Text))
+        } else {
+            Ok((
+                mentions::render_text(text, &self.mentioned_user_ids),
+                OutboundStyle::Markdown,
+            ))
+        }
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -213,6 +240,7 @@ pub(super) struct TaskStore {
     directory: PathBuf,
     private: bool,
     target: String,
+    history: Arc<History>,
 }
 
 fn scope(private: bool, target: &str) -> String {
@@ -242,7 +270,12 @@ fn fingerprint(run: &Run) -> String {
 }
 
 impl TaskStore {
-    pub fn new(config: &SocialConfig, private: bool, target: &str) -> Result<Arc<Self>> {
+    pub fn new(
+        config: &SocialConfig,
+        private: bool,
+        target: &str,
+        history: Arc<History>,
+    ) -> Result<Arc<Self>> {
         ensure!(
             !target.is_empty()
                 && target
@@ -250,12 +283,14 @@ impl TaskStore {
                     .all(|c| c.is_ascii_alphanumeric() || b"_-".contains(&c)),
             "task_target_invalid"
         );
+        ensure!(history.conversation_id() == target, "task_scope_mismatch");
         let directory = config.data_dir.join("tasks");
         private_directory(&directory)?;
         Ok(Arc::new(Self {
             directory,
             private,
             target: target.into(),
+            history,
         }))
     }
     fn path(&self) -> PathBuf {
@@ -454,6 +489,7 @@ impl TaskStore {
                 due_ms,
                 status: Status::Running,
                 output: None,
+                mentioned_user_ids: job.mentioned_user_ids.clone(),
                 error: None,
                 ack_id: None,
                 ack_reference: None,
@@ -528,7 +564,9 @@ impl TaskStore {
                 return Ok(());
             }
             match output {
-                Ok(text) if !text.trim().is_empty() && text.chars().count() <= 4000 => {
+                Ok(text)
+                    if !text.trim().is_empty() && text.chars().count() <= run.max_body_chars() =>
+                {
                     run.output = Some(text);
                     run.status = Status::Ready;
                 }
@@ -568,6 +606,13 @@ impl TaskStore {
                     run.error = Some("push_disabled".into());
                     continue;
                 }
+                let job = &state.jobs[&run.job_id];
+                if self.prepare_mentions(job, run).is_err() {
+                    run.status = Status::Deferred;
+                    run.error = Some("task_mention_invalid".into());
+                    run.updated_at_ms = now;
+                    continue;
+                }
                 if run.delivery_sequence.is_none() {
                     state.next_delivery_sequence = state
                         .next_delivery_sequence
@@ -585,6 +630,41 @@ impl TaskStore {
             }
             Ok(None)
         })
+    }
+
+    fn prepare_mentions(&self, job: &ScheduledJob, run: &mut Run) -> Result<()> {
+        let text = run
+            .output
+            .as_deref()
+            .ok_or_else(|| anyhow::anyhow!("task_output_missing"))?;
+        if has_raw_mention(text) {
+            // A historical fixed reminder may contain the old host-created
+            // prefix. Generated results never get authority from raw markup.
+            ensure!(
+                !self.private
+                    && job.kind == "message"
+                    && job.content == text
+                    && run.mentioned_user_ids.is_empty(),
+                "task_mention_invalid"
+            );
+            let (body, members) = legacy_mentions(text)?;
+            let observed = self.history.reader()?.observed_members()?;
+            ensure!(
+                members.iter().all(|id| observed.contains(id)),
+                "task_mention_unknown"
+            );
+            ensure!(
+                body.chars().count() <= max_body_chars(&members),
+                "task_mention_invalid"
+            );
+            run.output = Some(body.to_owned());
+            run.mentioned_user_ids = members;
+        }
+        ensure!(
+            !self.private || run.mentioned_user_ids.is_empty(),
+            "task_mention_group_required"
+        );
+        validate_member_ids(&run.mentioned_user_ids)
     }
 
     /// Shared same-scope push authorization and durable sequence reservation.
@@ -739,8 +819,35 @@ impl TaskStore {
         let read = matches!(operation.action.as_str(), "list" | "status");
         ensure!(read || enabled, "tasks_disabled");
         ensure!(read || administrator, "task_admin_required");
+        let members = if operation.mentions.is_empty() {
+            Vec::new()
+        } else {
+            ensure!(operation.action == "create", "task_mention_requires_create");
+            ensure!(!self.private, "task_mention_group_required");
+            ensure!(
+                operation.mentions.len() <= mentions::MAX_MENTIONS,
+                "task_mention_invalid"
+            );
+            let observed = self.history.reader()?.observed_members()?;
+            let members = operation
+                .mentions
+                .iter()
+                .map(|alias| {
+                    let mut matches = observed.iter().filter(|id| {
+                        mentions::valid_id(id) && super::state::participant_alias(id) == *alias
+                    });
+                    let id = matches
+                        .next()
+                        .ok_or_else(|| anyhow::anyhow!("task_mention_unknown"))?;
+                    ensure!(matches.next().is_none(), "task_mention_unknown");
+                    Ok(id.clone())
+                })
+                .collect::<Result<Vec<_>>>()?;
+            validate_member_ids(&members)?;
+            members
+        };
         self.access(!read, |state| {
-            apply(state, operation, author, source_key, now)
+            apply(state, operation, members, author, source_key, now)
         })
     }
     pub fn command(
@@ -791,6 +898,7 @@ struct Operation {
     run_id: Option<u64>,
     kind: Option<String>,
     content: Option<String>,
+    mentions: Vec<String>,
     at: Option<String>,
     cron: Option<String>,
     timezone: Option<String>,
@@ -801,6 +909,7 @@ struct Operation {
 fn apply(
     state: &mut State,
     operation: Operation,
+    mentioned_user_ids: Vec<String>,
     author: &str,
     source_key: &str,
     now: i64,
@@ -822,9 +931,18 @@ fn apply(
             let content = operation
                 .content
                 .ok_or_else(|| anyhow::anyhow!("task_content_required"))?;
+            let max_content_chars = if kind == "message" {
+                max_body_chars(&mentioned_user_ids)
+            } else {
+                crate::qq::message_content::MAX_TEXT_CHARS
+            };
             ensure!(
-                !content.trim().is_empty() && content.chars().count() <= 4000,
+                !content.trim().is_empty() && content.chars().count() <= max_content_chars,
                 "task_content_invalid"
+            );
+            ensure!(
+                !has_raw_mention(&content),
+                "task_mention_requires_selection"
             );
             let schedule = match (operation.at, operation.cron, operation.timezone) {
                 (Some(at), None, None) => {
@@ -848,12 +966,14 @@ fn apply(
                 }
                 _ => anyhow::bail!("task_requires_at_or_cron_and_timezone"),
             };
+            let mut identity = json!({"kind":kind,"content":content,"schedule":schedule});
+            if !mentioned_user_ids.is_empty() {
+                identity["mentioned_user_ids"] = json!(mentioned_user_ids);
+            }
             let creation_key = format!(
                 "{}:{:x}",
                 source_key,
-                Sha1::digest(serde_json::to_vec(
-                    &json!({"kind":kind,"content":content,"schedule":schedule})
-                )?)
+                Sha1::digest(serde_json::to_vec(&identity)?)
             );
             ensure!(
                 !state.removed_creation_keys.contains(&creation_key),
@@ -880,6 +1000,7 @@ fn apply(
                     owner: author.into(),
                     kind,
                     content,
+                    mentioned_user_ids,
                     schedule,
                     next_due_ms,
                     paused: false,
@@ -1053,6 +1174,48 @@ fn apply(
     }
 }
 
+fn has_raw_mention(text: &str) -> bool {
+    text.contains("<qqbot-at-") || text.contains("<@") || text.contains("@everyone")
+}
+
+fn max_body_chars(ids: &[String]) -> usize {
+    crate::qq::message_content::MAX_TEXT_CHARS
+        .saturating_sub(mentions::render_text("", ids).chars().count())
+}
+
+fn validate_member_ids(ids: &[String]) -> Result<()> {
+    let mut unique = std::collections::BTreeSet::new();
+    ensure!(
+        ids.len() <= mentions::MAX_MENTIONS
+            && ids
+                .iter()
+                .all(|id| mentions::valid_id(id) && unique.insert(id)),
+        "task_mention_invalid"
+    );
+    Ok(())
+}
+
+fn legacy_mentions(mut text: &str) -> Result<(&str, Vec<String>)> {
+    let mut members = Vec::new();
+    while let Some(rest) = text.strip_prefix("<qqbot-at-user id=\"") {
+        let (id, after) = rest
+            .split_once("\" />")
+            .ok_or_else(|| anyhow::anyhow!("task_mention_invalid"))?;
+        ensure!(
+            members.len() < mentions::MAX_MENTIONS && mentions::valid_id(id),
+            "task_mention_invalid"
+        );
+        members.push(id.to_owned());
+        text = after.trim_start();
+    }
+    ensure!(
+        !members.is_empty() && !text.is_empty() && !has_raw_mention(text),
+        "task_mention_invalid"
+    );
+    validate_member_ids(&members)?;
+    Ok((text, members))
+}
+
 pub(super) const HELP: &str = "/task once 2026-12-01T09:00:00+08:00 提醒内容\n/task agent-once 时间 带工具的任务\n/task cron Asia/Shanghai 0 0 9 * * * | 提醒内容\n/task agent-cron 时区 cron表达式 | 任务\n/task list；/task status J1；/task pause|resume|cancel|run|remove J1\n/task retry T1（会再次执行，先核对工作区）；/task deliver T1（仅重投递）\n/task resolve T1 sent|unsent（核对未知发送）；/task push on|off\n修改操作仅当前对话管理员；主动推送默认开启，可用 /task push off 关闭；任务仍需明确创建。";
 
 fn command_operation(text: &str) -> Result<Operation> {
@@ -1223,6 +1386,17 @@ mod tests {
             1
         ));
     }
+    fn task_store(config: &SocialConfig, private: bool, target: &str) -> Arc<TaskStore> {
+        let root = if private {
+            config.data_dir.join("private")
+        } else {
+            config.data_dir.clone()
+        };
+        let history = crate::social::store::Store::new(&root, target)
+            .unwrap()
+            .history;
+        TaskStore::new(config, private, target, history).unwrap()
+    }
     fn fixture() -> (tempfile::TempDir, SocialConfig, Arc<TaskStore>) {
         let dir = tempfile::tempdir().unwrap();
         use std::os::unix::fs::PermissionsExt;
@@ -1233,7 +1407,7 @@ mod tests {
             command_admins: vec!["admin".into()],
             ..Default::default()
         };
-        let store = TaskStore::new(&config, false, "group").unwrap();
+        let store = task_store(&config, false, "group");
         (dir, config, store)
     }
     fn op(store: &TaskStore, args: Value, key: &str, now: i64) -> Value {
@@ -1247,6 +1421,156 @@ mod tests {
             0,
         )
     }
+    fn observe_member(store: &TaskStore) {
+        use crate::model::social::{ChatMessage, GroupState, MessageRecord};
+        store
+            .history
+            .save(&GroupState {
+                messages: vec![MessageRecord {
+                    seq: 1,
+                    message: ChatMessage {
+                        id: "fixture-message".into(),
+                        author_id: "admin".into(),
+                        // A quiet member can be known from an actual incoming @.
+                        mentioned_user_ids: vec!["member-target".into()],
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }],
+                next_seq: 2,
+                ..Default::default()
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn confirmed_scheduled_mentions_use_markdown_and_keep_prose_separate() {
+        let (_dir, config, store) = fixture();
+        observe_member(&store);
+        let at = "2026-12-01T09:00:00+08:00";
+        let alias = super::super::state::participant_alias("member-target");
+        let args = json!({"action":"create","kind":"agent","content":"生日祝福","at":at,"mentions":[alias]});
+        let result = op(&store, args.clone(), "birthday", 0);
+        assert_eq!(result["ok"], true);
+        assert_eq!(
+            op(&store, args.clone(), "birthday", 0)["result"]["already_created"],
+            true
+        );
+        assert!(!result.to_string().contains("member-target"));
+        let max_chars = max_body_chars(&["member-target".into()]);
+        assert_eq!(
+            op(
+                &store,
+                json!({"action":"create","kind":"message","content":"字".repeat(max_chars + 1),"at":at,"mentions":[alias]}),
+                "long",
+                0
+            )["error"]["code"],
+            "task_content_invalid"
+        );
+        let mut bad = args;
+        bad["mentions"] = json!(["member-target"]);
+        assert_eq!(
+            op(&store, bad, "raw-id", 0)["error"]["code"],
+            "task_mention_unknown"
+        );
+
+        let now = 1_900_000_000_000;
+        let (_, run) = store.claim(&config, now).unwrap().unwrap();
+        store
+            .complete(run.id, Ok("生日快乐！".into()), now + 1)
+            .unwrap();
+        let outgoing = store.take_delivery(&config, now + 2).unwrap().unwrap();
+        assert_eq!(outgoing.output.as_deref(), Some("生日快乐！"));
+        assert_eq!(outgoing.mentioned_user_ids, ["member-target"]);
+        assert_eq!(
+            outgoing.outgoing().unwrap(),
+            (
+                "<qqbot-at-user id=\"member-target\" />\n生日快乐！".into(),
+                OutboundStyle::Markdown
+            )
+        );
+    }
+
+    #[test]
+    fn legacy_group_reminder_is_normalized_and_unverified_markup_is_held() {
+        for (member, expected) in [("member-target", true), ("unobserved", false)] {
+            let (_dir, config, store) = fixture();
+            observe_member(&store);
+            assert_eq!(create(&store, "message")["ok"], true);
+            let legacy = format!("<qqbot-at-user id=\"{member}\" />\n晚安");
+            store
+                .access(true, |state| {
+                    state.jobs.get_mut(&1).unwrap().content = legacy.clone();
+                    Ok(())
+                })
+                .unwrap();
+            let now = 1_900_000_000_000;
+            let (_, run) = store.claim(&config, now).unwrap().unwrap();
+            store.complete(run.id, Ok(legacy), now + 1).unwrap();
+            let delivery = store.take_delivery(&config, now + 2).unwrap();
+            if expected {
+                let delivery = delivery.unwrap();
+                assert_eq!(delivery.output.as_deref(), Some("晚安"));
+                assert_eq!(delivery.outgoing().unwrap().1, OutboundStyle::Markdown);
+            } else {
+                assert!(delivery.is_none());
+                store
+                    .access(false, |state| {
+                        assert_eq!(state.runs[&run.id].status, Status::Deferred);
+                        assert_eq!(
+                            state.runs[&run.id].error.as_deref(),
+                            Some("task_mention_invalid")
+                        );
+                        assert!(state.runs[&run.id].delivery_sequence.is_none());
+                        Ok(())
+                    })
+                    .unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn plain_task_remains_text_and_agent_markup_cannot_authorize_an_at() {
+        let (_dir, config, store) = fixture();
+        observe_member(&store);
+        let private = task_store(&config, true, "user");
+        let alias = super::super::state::participant_alias("member-target");
+        let args = json!({"action":"create","kind":"message","content":"hello","at":"2026-12-01T09:00:00+08:00","mentions":[alias]});
+        assert_eq!(
+            op(&private, args, "private", 0)["error"]["code"],
+            "task_mention_group_required"
+        );
+        let raw = json!({"action":"create","kind":"message","content":"<@member-target> hello","at":"2026-12-01T09:00:00+08:00"});
+        assert_eq!(
+            op(&store, raw, "raw-tag", 0)["error"]["code"],
+            "task_mention_requires_selection"
+        );
+
+        let now = 1_900_000_000_000;
+        assert_eq!(create(&store, "agent")["ok"], true);
+        let (_, run) = store.claim(&config, now).unwrap().unwrap();
+        store
+            .complete(
+                run.id,
+                Ok("<qqbot-at-user id=\"member-target\" />\nhello".into()),
+                now + 1,
+            )
+            .unwrap();
+        assert!(store.take_delivery(&config, now + 2).unwrap().is_none());
+        assert_eq!(create(&store, "message")["ok"], true);
+        let (_, run) = store.claim(&config, now + 3).unwrap().unwrap();
+        store.complete(run.id, Ok("hello".into()), now + 4).unwrap();
+        assert_eq!(
+            store
+                .take_delivery(&config, now + 5)
+                .unwrap()
+                .unwrap()
+                .outgoing()
+                .unwrap(),
+            ("hello".into(), OutboundStyle::Text)
+        );
+    }
+
     #[test]
     fn missing_persona_fails_one_scheduled_run_with_recovery_hint() {
         let (_dir, config, store) = fixture();
@@ -1325,7 +1649,7 @@ mod tests {
         );
         assert_eq!(create(&store, "message")["result"]["job_id"], "J1");
         assert_eq!(create(&store, "message")["result"]["already_created"], true);
-        let other = TaskStore::new(&config, false, "other").unwrap();
+        let other = task_store(&config, false, "other");
         assert!(other.claim(&config, i64::MAX / 2).unwrap().is_none());
         assert!(
             !op(&store, json!({"action":"list","target":"other"}), "x", 0)["ok"]
@@ -1539,7 +1863,7 @@ mod tests {
     #[test]
     fn private_schedules_are_discovered_at_restart_and_pause_does_not_cancel_run() {
         let (_dir, config, _store) = fixture();
-        let store = TaskStore::new(&config, true, "user").unwrap();
+        let store = task_store(&config, true, "user");
         create(&store, "agent");
         assert_eq!(TaskStore::private_targets(&config).unwrap(), vec!["user"]);
         let (_, run) = store.claim(&config, 1800000000000).unwrap().unwrap();
@@ -1551,7 +1875,7 @@ mod tests {
     fn deferred_delivery_never_reexecutes_and_completed_private_history_does_not_reserve_a_worker()
     {
         let (_dir, config, _store) = fixture();
-        let store = TaskStore::new(&config, true, "user").unwrap();
+        let store = task_store(&config, true, "user");
         create(&store, "agent");
         let (_, run) = store.claim(&config, 1800000000000).unwrap().unwrap();
         store

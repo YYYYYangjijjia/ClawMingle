@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use super::{config::SocialConfig, reply::Reply, state::participant_alias};
 use crate::model::social::{Bubble, GroupState};
 
-const MAX_MENTIONS: usize = 3;
+pub(super) const MAX_MENTIONS: usize = 3;
 
 pub(super) const POLICY: &str = "QQ group replies support real native @member notifications through the structured mentions field. Use mentions only when the current user explicitly asks to @/notify a person; ordinary names or pronouns in conversation do not authorize a notification. Resolve nicknames and pronouns from evidence, then select the stable participant from mention_candidates (or an incoming speaker/mentions alias in this conversation). A nickname change does not change that participant. If 'her/him/you' or a name is ambiguous, ask whom to @; never guess or confuse the requester with the recipient. Each selection needs the current request source_seq containing the notification request and a zero-based text bubble_index. The host prefixes that bubble with the native @; write only the natural message body, without a duplicate textual @name or any raw QQ tag/ID. Maximum three distinct people, each once per reply. Do not claim notifications are unsupported. A successful send does not prove the person read it or their device alerted. Private chats and @everyone are not supported; use an empty mentions array there.";
 
@@ -48,7 +48,7 @@ pub(super) fn validate(reply: &Reply) -> Result<()> {
     Ok(())
 }
 
-fn valid_id(id: &str) -> bool {
+pub(super) fn valid_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 128
         && id
@@ -144,16 +144,18 @@ pub(super) fn attach(bubbles: &mut [Bubble], resolved: Vec<Vec<String>>) {
 /// resolved selection can produce an executable mention, including old syntax.
 /// Ordinary @nicknames, links and Markdown retain their original appearance.
 pub(super) fn render(bubble: &Bubble) -> String {
-    let text = bubble
-        .text
+    render_text(&bubble.text, &bubble.mentioned_user_ids)
+}
+
+pub(super) fn render_text(text: &str, member_ids: &[String]) -> String {
+    let text = text
         .replace("<qqbot-", "＜qqbot-")
         .replace("<@", "＜@")
         .replace("@everyone", "＠everyone");
-    if bubble.mentioned_user_ids.is_empty() {
+    if member_ids.is_empty() {
         return text;
     }
-    let tags = bubble
-        .mentioned_user_ids
+    let tags = member_ids
         .iter()
         .map(|id| format!("<qqbot-at-user id=\"{id}\" />"))
         .collect::<Vec<_>>()

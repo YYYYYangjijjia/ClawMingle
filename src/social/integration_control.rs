@@ -70,6 +70,15 @@ pub(super) fn key(config: &SocialConfig, state: &GroupState) -> Result<String> {
         ));
         key["documents_bound"] = json!(config.documents_bound);
     }
+    if !config.input_policy.conditional
+        && config
+            .enabled_tools
+            .iter()
+            .any(|tool| tool == "tasks_manage")
+    {
+        // Dynamic tool parameters are registered when the native thread starts.
+        key["tasks_manage_schema_version"] = json!(2);
+    }
     if config.interactions.enabled
         && config
             .enabled_tools

@@ -628,6 +628,17 @@ impl HistoryReader {
         rows.map(|row| row.map_err(database_error)).collect()
     }
 
+    /// IDs for authors and native mention recipients observed in this scope.
+    pub(super) fn observed_members(&self) -> Result<Vec<String>> {
+        let mut statement = self.connection.prepare(
+            "SELECT id FROM (SELECT json_extract(json,'$.message.author_id') AS id, seq FROM incoming WHERE scope=?1 UNION ALL SELECT j.value AS id, incoming.seq FROM incoming JOIN json_each(incoming.json,'$.message.mentioned_user_ids') AS j WHERE scope=?1 AND j.type='text') WHERE typeof(id)='text' GROUP BY id ORDER BY MAX(seq) DESC,id LIMIT 512"
+        ).map_err(database_error)?;
+        let rows = statement
+            .query_map([&self.scope], |row| row.get(0))
+            .map_err(database_error)?;
+        rows.map(|row| row.map_err(database_error)).collect()
+    }
+
     /// Exact platform identity for gateway deduplication, never a quote alias
     /// or a model-visible M/B cursor. Survives rolling-window pruning.
     pub(super) fn received(&self, message_id: &str) -> Result<bool> {
